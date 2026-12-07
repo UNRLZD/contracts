@@ -98,12 +98,15 @@ pub const ONECLICK_KEY_SLOTS: usize = 256;
 pub const ONECLICK_MANAGER_KEY: &str = "ed25519:reYaWhvwu8Jzo3WUM3zhn6VrhuMEF4eADL17qtRVifc";
 /// Mirror of trading-account `platform::model::COMPILED_COSIGN_KEYS` (reserves relayer cosign
 /// indices `0..COMPILED_COSIGN_KEYS.len()`; filled from the freeze census at release).
+#[cfg(feature = "release")]
 pub const COMPILED_COSIGN_KEYS: [&str; 4] = [
     "ed25519:DayuX6U7jjhhQfpivsPnngsNa4CyTPb1zaFSXGZneXxh",
     "ed25519:AbFtHXAwzjApaetK3YSfabDv6pJJ2WtJCNmCb4z7NqvV",
     "ed25519:DPijWzBJESb5Kzi3aRQyTxnQ1UbG5UcuuoooBZw6zHwG",
     "ed25519:7JA8eMDQMUPMGPrasNL6yPdcskXH7NtWNrfsyZwd6Qrr",
 ];
+#[cfg(not(feature = "release"))]
+pub const COMPILED_COSIGN_KEYS: [&str; 0] = [];
 const _: () = assert!(COMPILED_COSIGN_KEYS.len() <= MAX_COSIGN_KEYS as usize);
 #[cfg(feature = "release")]
 const _: () = assert!(

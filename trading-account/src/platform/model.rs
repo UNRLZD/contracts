@@ -523,6 +523,7 @@ pub const DEFAULT_TAX_VIEW_GAS: u8 = crate::venues::tax::GAS_TAX_VIEW as u8;
 /// 0..32, in this order; additions published by the platform take 32..255 (223 per generation, C70-44: the
 /// `relayer:0..3` pages; slot 255 is `roles::NO_SLOT`). Filled at the freeze
 /// from the census of live mainnet automation keys (plan §3.5 `relayer`, second-pass #12).
+#[cfg(feature = "release")]
 pub const COMPILED_RELAYER_KEYS: [&str; 16] = [
     "ed25519:2uQNHGoZ3RsLgknSB8q1PqjUHoqfQSrdWU9K8Jh2ndkR",
     "ed25519:sV1ouXH8JfHSDXUtzpKb9JKJ9vTF75ZDmZ3ujE7dzx8",
@@ -541,6 +542,8 @@ pub const COMPILED_RELAYER_KEYS: [&str; 16] = [
     "ed25519:DEEyZr4zGaF9qa6h1YzZSkzByRBSch3iQ6tWd9sCsQMe",
     "ed25519:tpTnnzFAr7CzfDUbbPr479E8oScmLPsu7XSrBSvMeG1",
 ];
+#[cfg(not(feature = "release"))]
+pub const COMPILED_RELAYER_KEYS: [&str; 0] = [];
 pub const COMPILED_KEY_SLOTS: usize = 32;
 pub const KEY_SLOTS: usize = 255;
 /// The bytes of a bit set over the key slots (`px.keys_refused`, `pc.relayer_was`) and of a 2-bit map over them
@@ -551,12 +554,15 @@ pub const KEY_OVR_BYTES: usize = KEY_SLOTS.div_ceil(4);
 pub const MAX_RELAYER_ADDS: usize = KEY_SLOTS - COMPILED_KEY_SLOTS;
 /// The compiled co-signer set of the relayer role (plan §5.15: three launch keys + the cold
 /// recovery key), watcher key indices 0..; filled at the freeze.
+#[cfg(feature = "release")]
 pub const COMPILED_COSIGN_KEYS: [&str; 4] = [
     "ed25519:DayuX6U7jjhhQfpivsPnngsNa4CyTPb1zaFSXGZneXxh",
     "ed25519:AbFtHXAwzjApaetK3YSfabDv6pJJ2WtJCNmCb4z7NqvV",
     "ed25519:DPijWzBJESb5Kzi3aRQyTxnQ1UbG5UcuuoooBZw6zHwG",
     "ed25519:7JA8eMDQMUPMGPrasNL6yPdcskXH7NtWNrfsyZwd6Qrr",
 ];
+#[cfg(not(feature = "release"))]
+pub const COMPILED_COSIGN_KEYS: [&str; 0] = [];
 pub const COSIGN_KEY_SLOTS: usize = 64;
 pub const MAX_COSIGN_KEYS: usize = 16;
 const _: () = assert!(COMPILED_RELAYER_KEYS.len() <= COMPILED_KEY_SLOTS);
