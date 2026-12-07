@@ -68,11 +68,12 @@ impl Signer {
             PublicKey::Ed25519(k) => hex(&k),
             PublicKey::Secp256k1(k) => format!("0x{}", hex(&keccak(&k)[12..])),
             PublicKey::P256(k) => format!("0x{}", hex(&keccak(&[b"p256".as_slice(), &k].concat())[12..])),
+            PublicKey::MlDsa65Hash(_) => unreachable!("classical signer"),
         }
     }
 
     pub fn kind(&self) -> OwnerKind {
-        self.public_key().kind()
+        self.public_key().classical_kind().expect("classical signer")
     }
 
     /// The standard a client would use for this curve when none is forced: erc191 (k1),
@@ -161,6 +162,9 @@ impl Signer {
             Standard::Erc191 => self.erc191(&b.text("ops")),
             Standard::RawEd25519 => self.raw_ed25519(&b.text("ops")),
             Standard::WebAuthn => self.webauthn(&b.text("ops")),
+            Standard::MlDsa65 | Standard::Hybrid => {
+                panic!("use PqSigner::sign_ops / PqSigner::sign_hybrid_ops for PQ/Hybrid")
+            }
         }
     }
 
@@ -171,7 +175,95 @@ impl Signer {
             Standard::Erc191 => self.erc191(&b.text("intents")),
             Standard::RawEd25519 => self.raw_ed25519(&b.text("intents")),
             Standard::WebAuthn => self.webauthn(&b.text("intents")),
+            Standard::MlDsa65 | Standard::Hybrid => {
+                panic!("use PqSigner::sign_ml_dsa_65 / PqSigner::sign_hybrid for PQ/Hybrid")
+            }
         }
+    }
+}
+
+/// Real FIPS-204 ML-DSA-65 signer for unit & sandbox tests (backed by `near-crypto` / `aws-lc-rs`).
+#[derive(Clone)]
+pub struct PqSigner {
+    sk: near_crypto::SecretKey,
+    pk: [u8; ML_DSA_65_PK_LEN],
+    hash: [u8; 32],
+}
+
+impl PqSigner {
+    pub fn random() -> Self {
+        let sk = near_crypto::SecretKey::from_random(near_crypto::KeyType::MLDSA65);
+        let pk_enum = sk.public_key();
+        let (pk, hash) = match &pk_enum {
+            near_crypto::PublicKey::MLDSA65(k) => (*k.0, k.to_public_key_handle().0),
+            _ => unreachable!("MLDSA65 key"),
+        };
+        Self { sk, pk, hash }
+    }
+
+    pub fn raw_pk(&self) -> [u8; ML_DSA_65_PK_LEN] {
+        self.pk
+    }
+
+    pub fn pk_b64(&self) -> String {
+        STANDARD.encode(self.pk)
+    }
+
+    pub fn hash(&self) -> [u8; 32] {
+        self.hash
+    }
+
+    pub fn public_key(&self) -> PublicKey {
+        PublicKey::MlDsa65Hash(self.hash)
+    }
+
+    pub fn handle_str(&self) -> String {
+        ml_dsa_65_hash_str(&self.hash)
+    }
+
+    pub fn sign_raw(&self, msg: &[u8]) -> [u8; ML_DSA_65_SIG_LEN] {
+        match self.sk.sign(msg) {
+            near_crypto::Signature::MLDSA65(s) => *s.0,
+            _ => unreachable!("MLDSA65 sig"),
+        }
+    }
+
+    pub fn sign_ml_dsa_65(&self, payload: &str) -> MultiPayload {
+        let mut msg = Vec::with_capacity(ML_DSA_65_MSG_DOMAIN.len() + payload.len());
+        msg.extend_from_slice(ML_DSA_65_MSG_DOMAIN);
+        msg.extend_from_slice(payload.as_bytes());
+        let sig = self.sign_raw(&msg);
+        MultiPayload::MlDsa65 {
+            payload: payload.into(),
+            public_key: STANDARD.encode(self.pk),
+            signature: STANDARD.encode(sig),
+        }
+    }
+
+    pub fn sign_ops(&self, b: &BodySpec) -> MultiPayload {
+        self.sign_ml_dsa_65(&b.text("ops"))
+    }
+
+    pub fn sign_hybrid(&self, classical: MultiPayload) -> MultiPayload {
+        let pq_msg = hybrid_pq_message(&classical).expect("classical arm");
+        let sig = self.sign_raw(&pq_msg);
+        MultiPayload::Hybrid {
+            classical: Box::new(classical),
+            pq_public_key: STANDARD.encode(self.pk),
+            pq_signature: STANDARD.encode(sig),
+        }
+    }
+
+    pub fn sign_hybrid_ops(&self, classical: &Signer, standard: Standard, b: &BodySpec) -> MultiPayload {
+        self.sign_hybrid(classical.sign_ops(standard, b))
+    }
+
+    /// Formats a 1Click ML-DSA-65 quote signature: `ml-dsa-65:<base64(pk)>:<base64(sig)>`.
+    pub fn sign_oneclick_quote(&self, signed_quote: &str) -> String {
+        let digest = sha256(signed_quote.as_bytes());
+        let msg = b58(&digest);
+        let sig = self.sign_raw(msg.as_bytes());
+        format!("ml-dsa-65:{}:{}", STANDARD.encode(self.pk), STANDARD.encode(sig))
     }
 }
 

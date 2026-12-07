@@ -1,0 +1,38 @@
+{
+"account_id": "vv-1.launch.vistadev.near",
+"block_height": 219002263,
+"block_hash": "6u2aPuDCUy6zEZBnbrziMk8S1ADq4NfTxektD3jFKPtt",
+"storage_usage": 742,
+"rpc": "https://free.rpc.fastnear.com",
+"refresh": "python3 contracts/scripts/state_snapshot.py --all",
+"values": [
+{
+"key": "AA8AAABmYXJ1bmk4NTYyLm5lYXI=",
+"value": "KdN9IAirUgVcFgAAAAAAAA=="
+},
+{
+"key": "ABEAAABjdXRlbGFjZTI0MTQubmVhcg==",
+"value": "AAAAAAAAAAAAAAAAAAAAAA=="
+},
+{
+"key": "ABEAAABkZXgudmlzdGFkZXYubmVhcg==",
+"value": "AAAAAAAAAAAAAAAAAAAAAA=="
+},
+{
+"key": "ABQAAABsYXVuY2gudmlzdGFkZXYubmVhcg==",
+"value": "1yyCxzTVfZrgFzsDAAAAAA=="
+},
+{
+"key": "AEAAAABmZjIwMTYxMjM0MmIzMjFmYWU5NzdiOGZkY2Y2NzgzNWNlNTU3NTk0NDcxODMxOWFkMzAzOTljMzhjYWZjZmVh",
+"value": "AAAAAAAAAAAAAAAAAAAAAA=="
+},
+{
+"key": "AQ==",
+"value": "CAAAAGZ0LTEuMC4wAgAAAHZ2AgAAAHZ2AAAAEg=="
+},
+{
+"key": "U1RBVEU=",
+"value": "AQAAAAAAAADoPIDQnzwuOwMAAAAAfQAAAAAAAAABAAAAARQAAABsYXVuY2gudmlzdGFkZXYubmVhcg=="
+}
+]
+}

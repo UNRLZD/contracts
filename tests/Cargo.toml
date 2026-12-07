@@ -7,7 +7,9 @@ publish = false
 [dependencies]
 # default-features = false: drop near-workspaces "rustls" (reqwest aws-lc-rs provider), which pins
 # rustls below 0.23.45 via near-crypto's aws-lc-rs =1.16.2 (RUSTSEC-2026-0285). RPC uses native-tls.
-near-workspaces = { version = "0.23.0", default-features = false, features = ["unstable", "install", "native-tls"] }
+near-workspaces = { version = "0.24.0", default-features = false, features = ["unstable", "install", "native-tls"] }
+# TA 1.7.0 WP5b G7: the node near-workspaces starts, started here with whole-state views unbounded (Env::new_with_dexes_unbounded_views)
+near-sandbox = "0.4.1"
 tokio = { version = "1", features = ["full"] }
 anyhow = "1"
 serde_json = "1"
@@ -19,8 +21,8 @@ base64 = "0.22"
 ed25519-dalek = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 # v1.4.9 (UNR-A-08): a real NEP-366 SignedDelegateAction in tests/v149.rs (same versions near-workspaces uses).
-near-primitives = "=0.37.4"
-near-crypto = "=0.37.4"
+near-primitives = "=0.38.1"
+near-crypto = "=0.38.1"
 borsh = "1"
 # v1.6: owner-signed payloads per standard (docs/owner-v16-spec.md §6.1 testkit).
 owner-auth = { path = "../owner-auth", features = ["testkit"] }

@@ -7,14 +7,14 @@ use near_sdk::serde_json::{self, Map, Value};
 
 #[derive(near_sdk::serde::Deserialize)]
 #[serde(crate = "near_sdk::serde")]
-struct Vector {
-    name: String,
-    signed_quote: String,
-    signature: String,
+pub(super) struct Vector {
+    pub(super) name: String,
+    pub(super) signed_quote: String,
+    pub(super) signature: String,
     message: String,
 }
 
-fn vectors() -> Vec<Vector> {
+pub(super) fn vectors() -> Vec<Vector> {
     serde_json::from_str(include_str!("../../tests/fixtures/oneclick_quotes.json")).unwrap()
 }
 
@@ -23,7 +23,7 @@ fn manager() -> Vec<String> {
 }
 
 /// SDK stableStringify: keys sorted recursively, compact.
-fn stable(v: &Value) -> String {
+pub(super) fn stable(v: &Value) -> String {
     match v {
         Value::Object(m) => {
             let mut ks: Vec<&String> = m.keys().collect();
@@ -39,7 +39,7 @@ fn stable(v: &Value) -> String {
     }
 }
 
-fn obj(s: &str) -> Map<String, Value> {
+pub(super) fn obj(s: &str) -> Map<String, Value> {
     serde_json::from_str::<Value>(s).unwrap().as_object().unwrap().clone()
 }
 
@@ -52,7 +52,7 @@ pub(super) fn pk_str(sk: &SigningKey) -> String {
     format!("ed25519:{}", near_sdk::bs58::encode(sk.verifying_key().to_bytes()).into_string())
 }
 
-fn sign(sk: &SigningKey, signed_quote: &str) -> String {
+pub(super) fn sign(sk: &SigningKey, signed_quote: &str) -> String {
     let msg = ix::signed_message(signed_quote.as_bytes());
     format!("ed25519:{}", near_sdk::bs58::encode(sk.sign(msg.as_bytes()).to_bytes()).into_string())
 }
@@ -71,7 +71,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
-fn fmt_iso(ns: u64) -> String {
+pub(super) fn fmt_iso(ns: u64) -> String {
     let s = ns / NS_PER_SEC;
     let (y, m, d) = civil_from_days((s / 86_400) as i64);
     let r = s % 86_400;
@@ -182,6 +182,36 @@ fn live_vectors_verify_on_chain_path() {
     }
 }
 
+#[test]
+fn convert_live_vectors_pass_check_quote() {
+    ctx("tt.near", 0, NEAR, T0);
+    let ta = "0fb5bdc4d3ee4230.trade.unrlzd.near";
+    let dest = Dest::near("wrap.near", ta);
+    let vs = vectors();
+    for (name, token_id) in [
+        ("convert-live-base-usdc", "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near"),
+        ("convert-live-ton-usdt-hot", "nep245:v2_1.omni.hot.tg:1117_3tsdfyziyc7EJbP2aULWSKU4toBaAcN4FdTgfm5W1mC4ouR"),
+    ] {
+        let v = vs.iter().find(|x| x.name == name).expect(name);
+        assert_eq!(ix::verify_quote_sig(&v.signed_quote, &v.signature, &manager()), Ok(()), "{name}");
+        let q = ix::parse_quote(&v.signed_quote).expect(name);
+        let issued = ix::parse_iso_ns(q.timestamp).expect("timestamp");
+        let e = Expect {
+            self_id: ta,
+            token: token_id,
+            origin: Some(token_id),
+            refund_type: "INTENTS",
+            amount: 1_000_000,
+            dest: &dest,
+            max_slippage_bps: 100,
+            max_loss_bps: 150,
+            now_ns: issued + 60 * NS_PER_SEC,
+        };
+        let checked = ix::check_quote(&q, &e).expect(name);
+        assert_eq!(checked.deposit_address, q.deposit_address.unwrap(), "{name}");
+    }
+}
+
 /// Tamper every field of every live quote (re-serialized in stable form, as an attacker
 /// would): the manager signature never verifies.
 #[test]
@@ -275,8 +305,8 @@ fn wrong_key_and_bad_signatures_rejected() {
 
 // ---------------- quote checks ----------------
 
-const SOL: &str = "nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near";
-const SOL_RCPT: &str = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+pub(super) const SOL: &str = "nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near";
+pub(super) const SOL_RCPT: &str = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
 const ADDR: &str = "e58cd49e954da6bb6d2403822ef329bd2e9f67da80cb40706febfada0583d097";
 
 fn sol_dest(active_at: u64) -> Dest {
@@ -291,7 +321,7 @@ fn sol_dest(active_at: u64) -> Dest {
 
 /// The live withdraw quote (quote-live-wd-intents) re-targeted at this account: refund to
 /// self on ORIGIN_CHAIN, deadline `deadline_ns`. Everything else is the real 1Click payload.
-fn synthetic(amount: u128, deadline_ns: u64) -> Map<String, Value> {
+pub(super) fn synthetic(amount: u128, deadline_ns: u64) -> Map<String, Value> {
     let x = vectors().into_iter().find(|x| x.name == "quote-live-wd-intents").unwrap();
     let mut m = obj(&x.signed_quote);
     m["refundTo"] = Value::from(me().to_string());
@@ -309,6 +339,8 @@ fn expect(dest: &Dest, amount: u128, now: u64) -> Expect<'_> {
     Expect {
         self_id: "abcd.tt.near",
         token: "wrap.near",
+        origin: None,
+        refund_type: "ORIGIN_CHAIN",
         amount,
         dest,
         max_slippage_bps: 300,
@@ -506,16 +538,16 @@ proptest! {
 
 // ---------------- contract methods (mocked chain) ----------------
 
-fn owner_ctx(now: u64) {
+pub(super) fn owner_ctx(now: u64) {
     ctx("owner.near", 1, 10 * NEAR, now);
 }
 
-fn device_ctx(now: u64) {
+pub(super) fn device_ctx(now: u64) {
     ctx(me().as_str(), 0, 10 * NEAR, now);
 }
 
 /// Account with the test key + manager configured and one SOL destination (id 0) added at T0.
-fn intents_account() -> TradingAccount {
+pub(super) fn intents_account() -> TradingAccount {
     let mut c = new_account();
     owner_ctx(T0);
     c.owner_set_oneclick_config(vec![pk_str(&test_sk()), ix::ONECLICK_MANAGER_KEY.into()], 300, None, None);
@@ -558,7 +590,8 @@ pub(super) fn wcc(
     );
 }
 
-const ACTIVE: u64 = T0 + ix::DEST_DELAY_NS;
+/// A time after the destination's add (v1.7, WP4, D2: it is usable at once; 1.4.1-1.6.0 waited 1 h).
+pub(super) const ACTIVE: u64 = T0 + 3_600 * NS_PER_SEC;
 
 #[test]
 fn withdraw_cross_chain_happy_path_shape() {
@@ -596,6 +629,25 @@ fn withdraw_cross_chain_happy_path_shape() {
     assert_eq!(panics(move || wcc(&mut c, "w2", 0, "wrap.near", NEAR, &q)), "E_QUOTE_REPLAY");
 }
 
+/// B5b (CTO, 27 Nov 10:52Z): `withdraw_cross_chain` attaches 1 yocto and writes its dedupe, window and quote
+/// records, and keeps RESERVE after them of free liquid NEAR (escrowed route fees out): with 0.01 N of slack over
+/// RESERVE it is refused E_RESERVE while 0.01 N sits in escrow, and sent once it is gone. Red before: the check read
+/// `liquid_balance()` alone.
+#[test]
+fn b5b_withdraw_cross_chain_keeps_escrow() {
+    let mut c = intents_account();
+    let bal = u128::from(STORAGE_BYTES) * env::storage_byte_cost().as_yoctonear() + RESERVE + NEAR / 100;
+    let q = signed(NEAR, ACTIVE, |_| {});
+    crate::chain::escrow_add(NEAR / 100);
+    ctx(me().as_str(), 0, bal, ACTIVE);
+    let got = panics(std::panic::AssertUnwindSafe(|| wcc(&mut c, "e1", 0, "wrap.near", NEAR, &q)));
+    assert_eq!(got, "E_RESERVE", "escrow is not free");
+    crate::chain::escrow_sub(NEAR / 100);
+    ctx(me().as_str(), 0, bal, ACTIVE + 1);
+    wcc(&mut c, "e2", 0, "wrap.near", NEAR, &q);
+    assert_eq!(get_created_receipts().len(), 2, "sent");
+}
+
 #[test]
 fn withdraw_cross_chain_rejections() {
     let run = |now: u64, dest: u32, token: &str, amount: u128, q: (String, String)| {
@@ -604,8 +656,7 @@ fn withdraw_cross_chain_rejections() {
         panics(move || wcc(&mut c, "w", dest, token, amount, &q))
     };
     let q = || signed(NEAR, ACTIVE, |_| {});
-    // 1h activation delay
-    assert_eq!(run(ACTIVE - 1, 0, "wrap.near", NEAR, signed(NEAR, ACTIVE - 1, |_| {})), "E_DEST_INACTIVE");
+    // D2.2: a destination never added
     assert_eq!(run(ACTIVE, 7, "wrap.near", NEAR, q()), "E_DEST_INACTIVE");
     // signature
     let (s, _) = q();
@@ -628,12 +679,13 @@ fn withdraw_cross_chain_rejections() {
     let mut c = intents_account();
     ctx("owner.near", 0, 10 * NEAR, ACTIVE);
     assert_eq!(panics(move || wcc(&mut c, "w", 0, "wrap.near", NEAR, &q())), "E_NOT_SELF");
-    // unconfigured
+    // unconfigured: v1.6.1 checks the compiled-in 1Click key, which didn't sign the test quote
+    // (was E_ONECLICK_UNSET; tests/v161.rs covers the default)
     let mut c = new_account();
     owner_ctx(T0);
     c.owner_add_withdraw_destination("sol".into(), SOL.into(), SOL_RCPT.into(), "DESTINATION_CHAIN".into());
     device_ctx(ACTIVE);
-    assert_eq!(panics(move || wcc(&mut c, "w", 0, "wrap.near", NEAR, &q())), "E_ONECLICK_UNSET");
+    assert_eq!(panics(move || wcc(&mut c, "w", 0, "wrap.near", NEAR, &q())), "E_QUOTE_SIG");
 }
 
 #[test]
@@ -704,10 +756,11 @@ fn settle_returns_unused_to_withdraw_window() {
 #[test]
 fn destinations_owner_adds_device_only_removes() {
     let mut c = intents_account();
+    // v1.7 (WP4, D2.1): active from the add (1.4.1-1.6.0: an hour later)
     let v = c.get_withdraw_destinations();
     assert_eq!(v.len(), 1);
-    assert!(!v[0].active);
-    assert_eq!(v[0].dest.active_at_ns.0, ACTIVE);
+    assert!(v[0].active);
+    assert_eq!(v[0].dest.active_at_ns.0, T0);
     ctx(me().as_str(), 0, 10 * NEAR, ACTIVE);
     assert!(c.get_withdraw_destinations()[0].active);
     // device cannot add (owner-only) nor configure
@@ -1382,7 +1435,7 @@ fn b1_l1_existing_key_is_replaced() {
         Default::default(),
         vec![PromiseResult::Successful(vec![])],
     );
-    c2.on_automation_set(pk.clone(), None, None);
+    c2.on_automation_set(pk.clone(), None, None, None, None);
     owner_ctx(T0);
     assert_eq!(panics(move || c2.owner_add_key(pk, KeyKind::FunctionCall)), "E_AUTOMATION_KEY");
 }
@@ -1409,10 +1462,10 @@ fn b1_l2_withdraw_from_intents_to_self_only() {
     }
     assert_eq!(c.get_withdraw_day().spent_yocto.0, (300 * TGAS) as u128 * GAS_PRICE_BOUND, "gas counted");
     owner_ctx(ACTIVE);
-    c.owner_withdraw_from_intents(a("usdc.near"), U128(7));
+    c.owner_withdraw_from_intents(a("usdc.near"), U128(7), None);
     let mut c2 = intents_account();
     ctx("stranger.near", 1, NEAR, ACTIVE);
-    assert_eq!(panics(move || c2.owner_withdraw_from_intents(a("usdc.near"), U128(7))), "E_NOT_OWNER");
+    assert_eq!(panics(move || c2.owner_withdraw_from_intents(a("usdc.near"), U128(7), None)), "E_NOT_OWNER");
     let mut c3 = intents_account();
     device_ctx(ACTIVE);
     assert_eq!(panics(move || c3.withdraw_from_intents(me(), U128(7))), "E_BAD_OP");

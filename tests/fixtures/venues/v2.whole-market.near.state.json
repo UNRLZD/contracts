@@ -1,0 +1,22 @@
+{
+"account_id": "v2.whole-market.near",
+"block_height": 219002238,
+"block_hash": "D23LMfDvTToZazCiVwooxYnXd2VcYJePFvnP1WJwiiu4",
+"storage_usage": 306578,
+"rpc": "https://free.rpc.fastnear.com",
+"refresh": "python3 contracts/scripts/state_snapshot.py --all",
+"values": [
+{
+"key": "ABkAAAB0ZXN0LnYyLndob2xlLW1hcmtldC5uZWFy",
+"value": "m5zG64A1IWC3BKAVnSkAAAAAgDWy7ftorPACAAAAAAAAAQ=="
+},
+{
+"key": "ABoAAABhbGl2ZS52Mi53aG9sZS1tYXJrZXQubmVhcg==",
+"value": "/P///wHfWQu3gtpa3AkAAAAAgDf2AI/QLzQGAAAAAAABAA=="
+},
+{
+"key": "U1RBVEU=",
+"value": "EQAAAHdob2xlLW1hcmtldC5uZWFyAAAAAApbwTiTjUTGTTEAAAAAAAAC31kLt4LaWtwJAAABAAAAAAEAAAABAQAAAAIBAAAAAwEAAAAAAAAA"
+}
+]
+}

@@ -51,12 +51,22 @@ fn settle_scheduled(c: &mut TradingAccount, result: PromiseResult) {
         u("relayer_counted"),
         s("proof"),
         u("relayer_gas"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     );
 }
 
 // ---------------- ROLESET-001 (High) ----------------
 
 /// Worker-10 repro (revoke, then re-set the SAME key while its DeleteKey is pending): refused.
+/// v1.7 (WP10): the refusal is `E_KEY_IN_ROLE` (a key of the role set is never installed again; busy = an install
+/// in flight).
 #[test]
 fn v143_roleset_revoke_then_reset_same_key_is_busy() {
     let mut c = with_automation();
@@ -64,15 +74,20 @@ fn v143_roleset_revoke_then_reset_same_key_is_busy() {
     c.owner_revoke_automation();
     owner_ctx(T0 + 1);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c.owner_set_automation_key(auto_pk(), U128(NEAR)))),
-        "E_AUTOMATION_BUSY"
+        panics(std::panic::AssertUnwindSafe(|| c.owner_set_automation_key(
+            auto_pk(),
+            U128(NEAR),
+            None,
+            None
+        ))),
+        "E_KEY_IN_ROLE"
     );
     // once the DeleteKey is confirmed, installing (the same key) works again
     key_cb(PromiseResult::Successful(vec![]));
     c.on_relayer_key_deleted(auto_pk());
     assert!(c.get_relayer_keys().is_empty());
     owner_ctx(T0 + 2);
-    c.owner_set_automation_key(auto_pk(), U128(NEAR));
+    c.owner_set_automation_key(auto_pk(), U128(NEAR), None, None);
     assert_eq!(c.get_relayer_keys(), vec![auto_pk()]);
 }
 
@@ -82,16 +97,25 @@ fn v143_roleset_rotate_and_back_is_busy() {
     let mut c = with_automation();
     let id = place_buy(&mut c, NEAR, 5);
     owner_ctx(T0 + 1);
-    c.owner_set_automation_key(pk(7), U128(NEAR));
+    c.owner_set_automation_key(pk(7), U128(NEAR), None, None);
     owner_ctx(T0 + 1);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c.owner_set_automation_key(auto_pk(), U128(NEAR)))),
+        panics(std::panic::AssertUnwindSafe(|| c.owner_set_automation_key(
+            auto_pk(),
+            U128(NEAR),
+            None,
+            None
+        ))),
         "E_AUTOMATION_BUSY"
     );
+    // v1.7 (WP10, review m8): the receipt 1.7.0 sends (`kind: now`, no DeleteKey in the batch): the old key stays in
+    // the role set, retired (refused, never a device), until its own DeleteKey is confirmed
     key_cb(PromiseResult::Successful(vec![]));
-    c.on_automation_set(pk(7), Some(auto_pk()), Some(true));
-    assert_eq!(c.get_relayer_keys(), vec![pk(7)]);
+    c.on_automation_set(pk(7), None, Some(true), Some("now".into()), None);
+    assert_eq!(c.get_relayer_keys(), vec![auto_pk(), pk(7)]);
+    assert_eq!(c.get_automation_key(), Some(pk(7)));
     assert_eq!(buy_fire_by(&mut c, pk(7), id), "E_RELAYER_WEEKLY");
+    assert_eq!(buy_fire_by(&mut c, auto_pk(), id), "E_AUTOMATION_RETIRED");
 }
 
 /// Defence in depth: a successful install always leaves the key in the role set, even after its
@@ -103,7 +127,7 @@ fn v143_roleset_installed_key_is_always_member() {
     key_cb(PromiseResult::Successful(vec![]));
     c.on_relayer_key_deleted(auto_pk()); // the stale confirmation lands first
     key_cb(PromiseResult::Successful(vec![]));
-    c.on_automation_set(auto_pk(), None, Some(false)); // then the (re-)install succeeds
+    c.on_automation_set(auto_pk(), None, Some(false), None, None); // then the (re-)install succeeds
     assert_eq!(c.get_automation_key(), Some(auto_pk()));
     assert_eq!(c.get_relayer_keys(), vec![auto_pk()]);
     assert_eq!(buy_fire_by(&mut c, auto_pk(), id), "E_RELAYER_WEEKLY");
@@ -143,7 +167,9 @@ fn v143_legacy_owner_remove_key_keeps_relayer_until_deleted() {
     assert!(format!("{:?}", rs[0].actions[0]).starts_with("DeleteKey"), "{rs:?}");
     assert_eq!(c.get_automation_key(), None);
     assert_eq!(c.get_relayer_keys(), vec![auto_pk()]);
-    assert_eq!(buy_fire_by(&mut c, auto_pk(), id), "E_RELAYER_WEEKLY");
+    // v1.7 (WP10): a relayer's refusal (a retired key: E_AUTOMATION_RETIRED; was the weekly
+    // allowance's), never a device fire
+    assert_eq!(buy_fire_by(&mut c, auto_pk(), id), "E_AUTOMATION_RETIRED");
     assert!(!c.get_order(U64(id)).unwrap().pending);
     key_cb(PromiseResult::Successful(vec![]));
     c.on_relayer_key_deleted(auto_pk());
@@ -346,60 +372,46 @@ fn v143_sc3_init_registration_reported() {
     );
 }
 
-// ---------------- OWNERBOUND-001: delayed cap raises ----------------
+// ---------------- OWNERBOUND-001 / T4: cap changes (v1.7, WP4: all at once) ----------------
 
+/// v1.7 (WP4, T4; the time-rule decisions of 2026-10-08): an owner cap change applies at once, a
+/// raise as a decrease (1.4.3-1.6.0 held a raise 1 h, `caps_raise_pending`); nothing is pending.
 #[test]
-fn v143_ownerbound_cap_raise_delayed_decrease_immediate() {
+fn v143_ownerbound_cap_raise_applies_at_once() {
     let mut c = new_account(); // init caps (2, 5) apply at once
     assert_eq!(c.get_config().caps, caps(2 * NEAR, 5 * NEAR));
-    // raise: pending for 1 h
     owner_ctx(T0 + 1);
     c.owner_set_caps(caps(100 * NEAR, 200 * NEAR));
-    assert!(get_logs().iter().any(|l| l.contains("caps_raise_pending")));
-    assert_eq!(c.get_config().caps, caps(2 * NEAR, 5 * NEAR));
-    let p = c.get_pending_caps().expect("pending");
-    assert_eq!((p.caps, p.active_at_ns.0), (caps(100 * NEAR, 200 * NEAR), T0 + 1 + CAPS_RAISE_DELAY_NS));
-    // a 3 NEAR execute inside the hour is refused by the old cap
-    ctx(me().as_str(), 0, 10 * NEAR, T0 + 2);
-    assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| exec(&mut c, buy(3 * NEAR), "r1", 4 * NEAR))),
-        "E_CAP_TRADE"
-    );
-    // after the delay it applies (view first, then state on the next call)
-    ctx(me().as_str(), 0, 10 * NEAR, T0 + 1 + CAPS_RAISE_DELAY_NS);
+    assert!(!get_logs().iter().any(|l| l.contains("caps_raise_pending")));
+    assert!(get_logs().iter().any(|l| l.contains("caps_set") && l.contains(&(100 * NEAR).to_string())));
     assert_eq!(c.get_config().caps, caps(100 * NEAR, 200 * NEAR));
     assert!(c.get_pending_caps().is_none());
-    exec(&mut c, buy(3 * NEAR), "r2", 4 * NEAR);
+    // a 3 NEAR execute right after: the raised cap is in force
+    ctx(me().as_str(), 0, 10 * NEAR, T0 + 2);
+    exec(&mut c, buy(3 * NEAR), "r1", 4 * NEAR);
     assert_eq!(c.caps, caps(100 * NEAR, 200 * NEAR));
-    // decrease: immediate, no pending
-    owner_ctx(T0 + 2 + CAPS_RAISE_DELAY_NS);
+    // a decrease, and a mixed change, apply at once too
+    owner_ctx(T0 + 3);
     c.owner_set_caps(caps(NEAR, 4 * NEAR));
     assert_eq!(c.get_config().caps, caps(NEAR, 4 * NEAR));
-    assert!(c.get_pending_caps().is_none());
-    // mixed: the decrease applies now, the raise waits
-    owner_ctx(T0 + 3 + CAPS_RAISE_DELAY_NS);
+    owner_ctx(T0 + 4);
     c.owner_set_caps(caps(NEAR / 2, 9 * NEAR));
-    assert_eq!(c.get_config().caps, caps(NEAR / 2, 4 * NEAR));
-    assert_eq!(c.get_pending_caps().unwrap().caps, caps(NEAR / 2, 9 * NEAR));
+    assert_eq!(c.get_config().caps, caps(NEAR / 2, 9 * NEAR));
+    assert!(c.get_pending_caps().is_none());
 }
 
+/// The device lowers at once; a later owner raise applies at once again (there is no pending raise
+/// for `lower_caps` to cancel any more).
 #[test]
-fn v143_ownerbound_lower_caps_cancels_raise() {
+fn v143_ownerbound_lower_caps_then_raise() {
     let mut c = new_account();
-    owner_ctx(T0 + 1);
+    ctx(me().as_str(), 0, 10 * NEAR, T0 + 1);
+    c.lower_caps(caps(NEAR, 3 * NEAR));
+    assert_eq!(c.get_config().caps, caps(NEAR, 3 * NEAR));
+    assert!(!get_logs().iter().any(|l| l.contains("caps_raise_cancelled")));
+    owner_ctx(T0 + 2);
     c.owner_set_caps(caps(100 * NEAR, 200 * NEAR));
-    ctx(me().as_str(), 0, 10 * NEAR, T0 + 2);
-    c.lower_caps(caps(2 * NEAR, 5 * NEAR));
-    assert!(get_logs().iter().any(|l| l.contains("caps_raise_cancelled")));
-    assert!(c.get_pending_caps().is_none());
-    ctx(me().as_str(), 0, 10 * NEAR, T0 + 2 + CAPS_RAISE_DELAY_NS);
-    assert_eq!(c.get_config().caps, caps(2 * NEAR, 5 * NEAR), "cancelled raise never applies");
-    // an owner call without a raise also cancels
-    owner_ctx(T0 + 3 + CAPS_RAISE_DELAY_NS);
-    c.owner_set_caps(caps(100 * NEAR, 200 * NEAR));
-    owner_ctx(T0 + 4 + CAPS_RAISE_DELAY_NS);
-    c.owner_set_caps(caps(NEAR, 5 * NEAR));
-    assert!(c.get_pending_caps().is_none());
+    assert_eq!(c.get_config().caps, caps(100 * NEAR, 200 * NEAR));
 }
 
 // ---------------- RESDISC-001 (Low): unreadable balances are reported ----------------
@@ -426,7 +438,7 @@ fn v143_withdraw_all_reports_unreadable_token() {
             PromiseResult::Successful(b"null".to_vec()),
         ],
     );
-    c.on_withdraw_all_balances(a("owner.near"), vec![a("paused.near"), a("meme.near")]);
+    c.on_withdraw_all_balances(a("owner.near"), vec![a("paused.near"), a("meme.near")], None, None);
     let logs = get_logs();
     assert!(
         logs.iter().any(|l| l.contains(r#""event":"owner_withdraw","data":{"token":"paused.near","amount":"0","to":"owner.near","ok":false}"#)),

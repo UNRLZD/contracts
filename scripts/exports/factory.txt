@@ -1,0 +1,54 @@
+# factory's methods: build.sh refuses a wasm whose function exports differ (scripts/wasm_exports.py).
+# Add or remove a name in the same commit as the method. Both builds (plain and lever-test) export these.
+# First written 2026-11-25 from the function exports of a lead tree's out/factory.wasm (stamped 02:42Z),
+# whose trading-account, factory and owner-auth sources equal 1c279c73c's (diff -rq); each name is a pub fn
+# of factory/src (scripts/build_guards_test.py checks that).
+accept_admin
+account_for
+allocate_config
+apply_factory_code
+cancel_code_hash
+cancel_dex_allowlist
+cancel_factory_code
+cancel_fee_config
+cancel_verifier
+check_create
+create_account
+create_via_intents
+get_admin_state
+get_allocation
+get_approved_code_hashes
+get_code_kind
+get_config
+get_factory_code_state
+get_owed
+get_platform_index
+get_platform_pages
+get_platform_pages_gen
+get_signed_config
+has_pending
+lift_restriction
+migrate
+migrate_factory
+min_funding
+new
+on_account_closed
+on_allocated
+on_auth
+on_create
+on_create_intents
+on_intents_executed
+on_refund
+pause_creation
+propose_admin
+propose_factory_code
+restrict_platform
+resume_creation
+retry_refund
+revoke_signed_code
+set_code_hash
+set_dex_allowlist
+set_fee_config
+set_platform_config
+set_verifier
+stage_factory_code

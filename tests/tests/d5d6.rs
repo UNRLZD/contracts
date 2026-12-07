@@ -52,7 +52,7 @@ async fn fire(
 ) -> anyhow::Result<near_workspaces::result::ExecutionFinalResult> {
     Ok(by
         .call(&u.account, "execute_order")
-        .args_json(json!({"order_id": id.to_string(), "ops": ops}))
+        .args_json(json!({"order_id": id.to_string(), "ops": ops, "revision": "0"}))
         .gas(Gas::from_tgas(300))
         .transact()
         .await?)
@@ -67,10 +67,12 @@ async fn d6_relayer_sell_only_weekly_allowance() -> anyhow::Result<()> {
     // hold some MEME (device buy)
     ok(env.exec(&u.device, &u.account, env.buy_ops(NEAR, 1, true), "b", 2 * NEAR).await?)?;
     let held = env.ft_balance(env.meme.id(), &u.account).await?;
-    // v1.4.7: BUY orders (token_in == wrap) are fired by the relayer too (tests/v147.rs); an order
-    // with wrap on neither side stays refused to the relayer. The device key (tab runner) fires any.
+    // v1.4.7: BUY orders (token_in == wrap) are fired by the relayer too (tests/v147.rs). An order with
+    // wrap on neither side was refused to the relayer through 1.6.x (E_RELAYER_SELL_ONLY); since 1.7.0
+    // (C70-57) it fires exactly as stored, so a sell's ops on it are the order's mismatch
+    // (tests/v170_chains.rs c70_57_relayer_fires_token_to_token fills one).
     let tt = place(&env, &u, &meme, "usdc.test.near", NEAR / 10, 1).await?;
-    fails_with(&fire(&auto, &u, tt, env.sell_ops(NEAR / 10, 1, false)).await?, "E_RELAYER_SELL_ONLY");
+    fails_with(&fire(&auto, &u, tt, env.sell_ops(NEAR / 10, 1, false)).await?, "E_ORDER_MISMATCH");
     let buy = place(&env, &u, &wrap, &meme, NEAR / 10, 1).await?;
     ok(fire(&u.device, &u, buy, env.buy_ops(NEAR / 10, 1, false)).await?)?;
     // SELL orders: the relayer fires them; min_out counts toward the weekly allowance

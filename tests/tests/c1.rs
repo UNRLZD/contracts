@@ -13,11 +13,18 @@ async fn wait(
     s: near_workspaces::operations::TransactionStatus,
 ) -> anyhow::Result<near_workspaces::result::ExecutionFinalResult> {
     // a tx whose access key was deleted before inclusion never executes: give up after 20 s
-    for _ in 0..200 {
-        if let Poll::Ready(r) = s.status().await? {
+    // (EXPERIMENTAL_tx_status wait_until: Included can block up to 10 s per RPC query)
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while let Ok(res) = tokio::time::timeout_at(deadline, s.status()).await {
+        if let Poll::Ready(r) = res? {
             return Ok(r);
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if tokio::time::timeout_at(deadline, tokio::time::sleep(std::time::Duration::from_millis(100)))
+            .await
+            .is_err()
+        {
+            break;
+        }
     }
     anyhow::bail!("not executed (key gone)")
 }
@@ -64,7 +71,7 @@ async fn race(
         let k = &keys[i % keys.len()];
         let tx = k
             .call(&u.account, "execute_order")
-            .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 100, 1, false)}))
+            .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 100, 1, true), "revision": "0"}))
             .gas(Gas::from_tgas(250))
             .transact_async()
             .await;
@@ -74,14 +81,21 @@ async fn race(
         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     }
     assert!(wait(owner_tx).await?.is_success());
-    let (mut fired, mut refused) = (vec![], 0);
+    let mut set = tokio::task::JoinSet::new();
     for (id, s) in pending {
-        if let Ok(r) = wait(s).await {
-            if r.is_success() {
-                fired.push(id);
-            } else if format!("{:?}", r.into_result().err()).contains("E_RELAYER_WEEKLY") {
-                refused += 1;
-            }
+        set.spawn(async move { (id, wait(s).await) });
+    }
+    let (mut fired, mut refused) = (vec![], 0);
+    while let Some(res) = set.join_next().await {
+        let Ok((id, Ok(r))) = res else { continue };
+        if r.is_success() {
+            fired.push(id);
+        } else if ["E_RELAYER_WEEKLY", "E_AUTOMATION_RETIRED"]
+            .iter()
+            .any(|c| format!("{:?}", r.clone().into_result().err()).contains(c))
+        {
+            // v1.7 (WP10): a revoked or retired key's fire is refused E_AUTOMATION_RETIRED
+            refused += 1;
         }
     }
     Ok((fired, refused))
@@ -106,6 +120,8 @@ async fn c1_m1_revoke_window_no_buy_fires() -> anyhow::Result<()> {
     let revoke = u
         .owner
         .call(&u.account, "owner_revoke_automation")
+        // v1.7 (C70-81): 1.6.0's meaning, the slot vacated and the key deleted
+        .args_json(json!({}))
         .deposit(NearToken::from_yoctonear(1))
         .gas(Gas::from_tgas(30))
         .transact_async()
@@ -150,6 +166,9 @@ async fn c1_m1_rotation_window_no_buy_fires() -> anyhow::Result<()> {
     println!("C1-M1 rotation race: {} refused, {} fired {:?}", refused, fired.len(), fired);
     assert!(fired.is_empty(), "a rotating relayer filled BUY orders: {fired:?}");
     assert!(refused > 0, "race window not exercised");
+    // v1.7 (WP10): the old key is retired, deleted when the account is not in flight
+    env.worker.fast_forward(3).await?;
+    ok(env.root.call(&u.account, "retry_dead_keys").gas(Gas::from_tgas(100)).transact().await?)?;
     env.worker.fast_forward(3).await?;
     let v: Vec<String> = env.worker.view(&u.account, "get_relayer_keys").await?.json()?;
     assert_eq!(v, vec![sk2.public_key().to_string()]);
@@ -185,7 +204,7 @@ async fn c1_l3_relayer_fire_floor() -> anyhow::Result<()> {
     let id: String = r.json()?;
     ok(auto
         .call(&u.account, "execute_order")
-        .args_json(json!({"order_id": id, "ops": env.sell_ops(held / 4, 1, false)}))
+        .args_json(json!({"order_id": id, "ops": env.sell_ops(held / 4, 1, false), "revision": "0"}))
         .gas(Gas::from_tgas(300))
         .transact()
         .await?)?;

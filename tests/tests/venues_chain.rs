@@ -166,6 +166,7 @@ async fn q_pools_for(env: &Env, q: Contract) -> Result<(Contract, u64, String)> 
         .gas(Gas::from_tgas(100))
         .transact()
         .await?)?;
+    dcl_register_tokens(&lp, dcl, &[q.id(), env.meme.id()]).await?;
     for t in [q.id(), env.meme.id()] {
         ok(lp
             .call(t, "ft_transfer_call")
@@ -227,6 +228,62 @@ fn burnt(r: &near_workspaces::result::ExecutionFinalResult) -> f64 {
     r.total_gas_burnt.as_gas() as f64 / 1e12
 }
 
+/// C70-40: a Chain buy pays the builder on its NEAR leg (leg 1's input), at leg 1 (`leg1_done`), when it completes
+/// (`on_chain_settled`) and when leg 2 fails and Q is held (`chain_held`, earned as ours).
+#[tokio::test]
+async fn c70_40_chain_buy_done_and_held_pay_the_builder() -> Result<()> {
+    let env = account_env().await?;
+    let (q, pool, dpid) = q_pools(&env).await?;
+    let u = env.user("chb", 10 * NEAR, (5 * NEAR, 20 * NEAR)).await?;
+    let ta = &u.account;
+    let p = sub(&env.root, "partner", NEAR).await?;
+    ok(u.owner
+        .call(ta, "owner_approve_builder")
+        .args_json(json!({"builder": p.id(), "max_fee": 500}))
+        .deposit(NearToken::from_yoctonear(1))
+        .gas(Gas::from_tgas(30))
+        .transact()
+        .await?)?;
+    let b = json!({"b": p.id(), "f": 500});
+    ok(q.call("mint").args_json(json!({"account_id": ta, "amount": "0"})).transact().await?)?;
+    ok(env.meme.call("mint").args_json(json!({"account_id": ta, "amount": "0"})).transact().await?)?;
+    let amount = NEAR;
+    let mid: String = env
+        .rhea
+        .view("get_return")
+        .args_json(json!({"pool_id": pool, "token_in": env.wrap.id(), "amount_in": amount.to_string(), "token_out": q.id()}))
+        .await?
+        .json()?;
+    let mid: u128 = mid.parse()?;
+    // leg 1's band per run: the first buy moves the pool, so the held run takes a wide band (as chain_buy_done_and_held)
+    let ops = |min_mid: u128, max_mid: u128, min_final: u128| {
+        json!([{"NearDeposit": {"amount": amount.to_string()}},
+            {"StorageDeposit": {"token": q.id(), "amount": STORAGE.to_string()}},
+            {"StorageDeposit": {"token": env.meme.id(), "amount": STORAGE.to_string()}},
+            chain_op(&env, q.id(), pool, &dpid, amount, min_mid, max_mid, min_final)])
+    };
+    let want = amount * 500 / 100_000;
+    let p0 = env.near_balance(p.id()).await?;
+    let r = env
+        .exec_b_tgas(&u, ops(mid * 99 / 100, mid * 101 / 100, 1), "c1", 2 * NEAR, b.clone(), chain_tgas_170())
+        .await?;
+    assert!(r.is_success() && r.receipt_failures().is_empty(), "{:?}", r.failures());
+    assert_eq!(events(&r, "route_done").len(), 1);
+    assert_eq!(env.near_balance(p.id()).await? - p0, want, "0.5% of leg 1's input");
+    assert_eq!(events(&r, "settled")[0]["builder_fee"], want.to_string());
+    println!("chain buy receipts {:?}", gas_by_receipt(&r));
+    let budget = (35_445_963.0 + 1_089_295.0 * 2_000_000.0) / 1e12 + 8.0 + 1.0;
+    settle_gas_row("Chain buy, done (on_chain_settled)", &r, "settled", budget, 2);
+    // leg 2 refused: Q held, the NEAR leg's fees earned
+    let p1 = env.near_balance(p.id()).await?;
+    let r = env.exec_b_tgas(&u, ops(1, mid * 2, 1000 * NEAR), "c2", 2 * NEAR, b, chain_tgas_170()).await?;
+    assert!(r.is_success(), "{:?}", r.failures());
+    assert_eq!(events(&r, "route_held").len(), 1, "{:?}", r.logs());
+    assert_eq!(env.near_balance(p.id()).await? - p1, want, "held: earned, as ours");
+    settle_gas_row("Chain buy, leg 2 held (chain_held in on_chain_settled)", &r, "settled", budget, 2);
+    Ok(())
+}
+
 #[tokio::test]
 async fn chain_buy_done_and_held() -> Result<()> {
     let env = account_env().await?;
@@ -245,8 +302,11 @@ async fn chain_buy_done_and_held() -> Result<()> {
         .await?
         .json()?;
     let mid: u128 = mid.parse()?;
-    let ops = json!([{"NearDeposit": {"amount": amount.to_string()}}, chain_op(&env, q.id(), pool, &dpid, amount, mid * 99 / 100, mid * 101 / 100, mid / 2)]);
-    let r = env.exec(&u.device, ta, ops, "c1", 2 * NEAR).await?;
+    // C70-85: a Chain carries Q's deposit and its output's
+    let ops = json!([{"NearDeposit": {"amount": amount.to_string()}}, {"StorageDeposit": {"token": q.id(), "amount": STORAGE.to_string()}}, {"StorageDeposit": {"token": env.meme.id(), "amount": STORAGE.to_string()}}, chain_op(&env, q.id(), pool, &dpid, amount, mid * 99 / 100, mid * 101 / 100, mid / 2)]);
+    let r = env
+        .exec_tgas(&u.device, ta, ops, "c1", 2 * NEAR, env.now_ns().await? + 60_000_000_000, chain_tgas_170())
+        .await?;
     assert!(r.is_success(), "{:?}", r.failures());
     assert!(r.receipt_failures().is_empty(), "{:?}", r.receipt_failures());
     let meme = env.ft_balance(env.meme.id(), ta).await?;
@@ -261,8 +321,11 @@ async fn chain_buy_done_and_held() -> Result<()> {
     println!("CHAIN done: total burnt {:.1} TGas; per receipt {:?}", burnt(&r), gas_by_receipt(&r));
 
     // leg 2 refused: min_final far above what the DCL pool gives -> held, Q stays for the route
-    let ops = json!([{"NearDeposit": {"amount": amount.to_string()}}, chain_op(&env, q.id(), pool, &dpid, amount, 1, mid * 2, 1000 * NEAR)]);
-    let r = env.exec(&u.device, ta, ops, "c2", 2 * NEAR).await?;
+    // C70-85: a Chain carries Q's deposit and its output's
+    let ops = json!([{"NearDeposit": {"amount": amount.to_string()}}, {"StorageDeposit": {"token": q.id(), "amount": STORAGE.to_string()}}, {"StorageDeposit": {"token": env.meme.id(), "amount": STORAGE.to_string()}}, chain_op(&env, q.id(), pool, &dpid, amount, 1, mid * 2, 1000 * NEAR)]);
+    let r = env
+        .exec_tgas(&u.device, ta, ops, "c2", 2 * NEAR, env.now_ns().await? + 60_000_000_000, chain_tgas_170())
+        .await?;
     assert!(r.is_success(), "{:?}", r.failures());
     let held = events(&r, "route_held");
     assert_eq!(held.len(), 1, "{:?}", r.logs());
@@ -483,19 +546,18 @@ async fn stuck_continuation_upgrade_after_the_bound() -> Result<()> {
     assert_eq!((r0["state"].as_str(), r0["pending"].as_bool()), (Some("Funded"), Some(false)));
     let cont_id = r0["cont_id"].as_str().unwrap().to_string();
     // the upgrade target, as global code
+    let v2_code = out("trading_account_upgrade_test");
     let deployer = env
         .root
         .create_subaccount("gd")
-        .initial_balance(NearToken::from_near(200))
+        .initial_balance(publish_global_balance(&v2_code))
         .transact()
         .await?
         .into_result()?
         .deploy(&out("global_deployer"))
         .await?
         .into_result()?;
-    let v2_code = out("trading_account_upgrade_test");
-    ok(deployer.call("deploy").args_borsh(v2_code.clone()).gas(Gas::from_tgas(300)).transact().await?)?;
-    let v2 = code_hash(&v2_code);
+    let v2 = publish_global(&deployer, &v2_code).await?;
     let upgrade = || {
         u.owner
             .call(&ta, "owner_upgrade")
@@ -522,6 +584,13 @@ async fn stuck_continuation_upgrade_after_the_bound() -> Result<()> {
     raw[n - 9] = 1;
     raw[n - 8..].copy_from_slice(&h.to_le_bytes());
     env.worker.patch_state(&ta, &key, &raw).await?;
+    // and the in-flight mark that same fire writes (C70-78: in_flight() reads the marks, never a route;
+    // chain/exec.rs:1503 mark_in_flight(ROUTE_PENDING_TTL_BLOCKS) beside r.pending): Marks { until: h + 300,
+    // start: h, live: 1 } under K_IN_FLIGHT "if" (upgrade.rs:68, :101-113). Before C70-78 the route alone held it
+    let mut mark = (h + 300).to_le_bytes().to_vec();
+    mark.extend_from_slice(&h.to_le_bytes());
+    mark.extend_from_slice(&1u32.to_le_bytes());
+    env.worker.patch_state(&ta, b"if", &mark).await?;
     let r1 = route("s1").await?;
     assert_eq!(
         (r1["pending"].as_bool(), r1["pending_height"].as_str()),
@@ -613,10 +682,12 @@ async fn shards_q_suite(t: &str, q_id: &str, tok_id: &str) -> Result<()> {
         let leg2 = json!({"ShardsBuy": {"token": token.id(), "amount": "0", "min_out": min_final.to_string(), "gas": (50 * TGAS).to_string()}});
         let ops = json!([
             {"StorageDeposit": {"token": token.id(), "amount": SHARDS_STORAGE.to_string()}},
+            {"StorageDeposit": {"token": q.id(), "amount": STORAGE.to_string()}},
             {"NearDeposit": {"amount": amount.to_string()}},
             {"Chain": {"leg1": leg1, "leg2": leg2, "q": q.id(), "min_mid": (mid * 99 / 100).to_string(),
                 "max_mid": (mid * 101 / 100).to_string(), "min_final": min_final.to_string()}}]);
-        env.exec(&u.device, &ta, ops, id, 2 * NEAR)
+        // W24: its run, 286, is past 300 - GAS_OVERHEAD 28: the clients' attach
+        env.exec_client(&u.device, &ta, ops, id, 2 * NEAR)
     };
     // ---- NEAR -> Q -> token ----
     let r = buy(1, mid, "b1").await?;
@@ -644,18 +715,24 @@ async fn shards_q_suite(t: &str, q_id: &str, tok_id: &str) -> Result<()> {
     assert!(q_held > 0 && held[0]["amount"] == q_held.to_string());
     assert_eq!(env.ft_balance(token.id(), &ta).await?, tok, "no token from the refused buy");
     // ---- token -> Q -> NEAR ----
-    let sell_amt = tok / 2;
+    // (a quarter per sell: s1, the unwrapping s1n and the held s2 each sell one)
+    let sell_amt = tok / 4;
     let quote: Value =
         token.view("quote_sell").args_json(json!({"amount_in": sell_amt.to_string()})).await?.json()?;
     let q_out: u128 = quote["amount_out"].as_str().unwrap().parse()?;
-    let sell = |min_q: u128, min_final: u128, id: &'static str| {
+    let sell_with = |min_q: u128, min_final: u128, unwrap: bool, id: &'static str| {
         let leg1 = json!({"ShardsSell": {"token": token.id(), "amount": sell_amt.to_string(), "min_out": min_q.to_string(), "gas": (40 * TGAS).to_string()}});
+        let mut msg: Value =
+            serde_json::from_str(&classic_msg(pool, q.id(), env.wrap.id(), None, min_final)).unwrap();
+        msg["skip_unwrap_near"] = json!(!unwrap);
         let leg2 = json!({"FtTransferCall": {"token": q.id(), "receiver_id": env.rhea.id(), "amount": "0",
-            "msg": classic_msg(pool, q.id(), env.wrap.id(), None, min_final), "gas": (80 * TGAS).to_string()}});
-        let ops = json!([{"Chain": {"leg1": leg1, "leg2": leg2, "q": q.id(), "min_mid": min_q.max(1).to_string(),
+            "msg": msg.to_string(), "gas": (80 * TGAS).to_string()}});
+        let ops = json!([{"StorageDeposit": {"token": q.id(), "amount": STORAGE.to_string()}}, {"Chain": {"leg1": leg1, "leg2": leg2, "q": q.id(), "min_mid": min_q.max(1).to_string(),
             "max_mid": (q_out + q_held).to_string(), "min_final": min_final.to_string()}}]);
-        env.exec(&u.device, &ta, ops, id, 2 * NEAR)
+        // its run, 303 (leg 1 40 + GAS_SHARDS_Q_WITHDRAW 50, leg 2 80), is past 300 - GAS_OVERHEAD 28: the clients' attach
+        env.exec_client(&u.device, &ta, ops, id, 2 * NEAR)
     };
+    let sell = |min_q: u128, min_final: u128, id: &'static str| sell_with(min_q, min_final, false, id);
     // slippage on the sell: the batch reverts, nothing moved
     let r = sell(q_out * 2, 1, "s0").await?;
     assert!(r.is_success(), "{:?}", r.failures());
@@ -670,6 +747,33 @@ async fn shards_q_suite(t: &str, q_id: &str, tok_id: &str) -> Result<()> {
     assert_eq!(events(&r, "route_done").len(), 1, "{:?}", r.logs());
     assert!(env.near_balance(env.fees.id()).await? > fees1, "sell fee on the NEAR leg");
     println!("[{t}/{q_id}] token->Q->NEAR: burnt {:.1} TGas; {:?}", burnt(&r), gas_by_receipt(&r));
+    // r13 A (2026-10-03): leg 2 unwraps (skip_unwrap_near:false) at the same 80 TGas: Rhea pays
+    // native NEAR (near_withdraw + its callback inside the leg's gas), the account's wNEAR is
+    // untouched, and the Chain settles exactly like s1 (on Q's ft_transfer_call result)
+    let w1 = env.ft_balance(env.wrap.id(), &ta).await?;
+    let q1 = env.ft_balance(q.id(), &ta).await?;
+    let n1 = env.near_balance(&ta).await?;
+    let fees2 = env.near_balance(env.fees.id()).await?;
+    let r = sell_with(1, 1_000, true, "s1n").await?;
+    assert!(r.is_success() && r.receipt_failures().is_empty(), "{:?} {:?}", r.failures(), r.logs());
+    assert_eq!(events(&r, "route_done").len(), 1, "{:?}", r.logs());
+    assert_eq!(env.ft_balance(env.wrap.id(), &ta).await?, w1, "no wNEAR out: the DEX unwrapped");
+    assert_eq!(env.ft_balance(q.id(), &ta).await?, q1, "no Q held");
+    assert!(env.near_balance(&ta).await? > n1, "native NEAR out");
+    assert!(env.near_balance(env.fees.id()).await? > fees2, "sell fee on the NEAR leg");
+    println!(
+        "[{t}/{q_id}] token->Q->NEAR (leg 2 unwraps): burnt {:.1} TGas; {:?}",
+        burnt(&r),
+        gas_by_receipt(&r)
+    );
+    for o in r.outcomes() {
+        println!(
+            "  receipt {} burnt {:.2} TGas {:?}",
+            o.executor_id,
+            o.gas_burnt.as_gas() as f64 / 1e12,
+            o.logs
+        );
+    }
     // leg 2 refused (min_final above the pool) -> the sold Q is held for the route
     let q_before = env.ft_balance(q.id(), &ta).await?;
     let r = sell(1, 50 * NEAR, "s2").await?;
@@ -764,7 +868,8 @@ async fn intents_sell_fund_pull_and_refund() -> Result<()> {
             let chain = json!({"Chain": {"leg1": leg1, "leg2": {"IntentsFund": {"signed_quote": s, "signature": sig}}, "q": q,
                 "min_mid": (NEAR / 2).to_string(), "max_mid": (2 * NEAR).to_string(), "min_final": (NEAR / 100).to_string()}});
             let ops = json!([{"StorageDeposit": {"token": q, "amount": STORAGE.to_string()}}, chain]);
-            env.exec(&u.device, &ta, ops, id, 2 * NEAR).await
+            // W24: its run, 288, is past 300 - GAS_OVERHEAD 28: the clients' attach
+            env.exec_client(&u.device, &ta, ops, id, 2 * NEAR).await
         }
     };
     // ---- sell -> Q -> fund the FLEX quote ----
@@ -820,15 +925,44 @@ async fn intents_sell_fund_pull_and_refund() -> Result<()> {
     );
     let w0 = env.ft_balance(env.wrap.id(), &ta).await?;
     let fees0 = env.near_balance(env.fees.id()).await?;
+    let n0 = env.near_balance(&ta).await?;
+    // B2 (C70-42, CTO 26 Nov): on_cont_unwrapped at the worst state, 256 seen ids (cleared after its row)
+    ceiling::seen_full(&env.worker, &ta).await?;
     let r = fire(json!([{"IntentsPull": {"token": env.wrap.id(), "amount": q_quoted.to_string()}}])).await?;
     assert!(r.is_success() && r.receipt_failures().is_empty(), "{:?}", r.failures());
     evidence("IntentsSell continuation pull (wNEAR)", &r);
-    assert_eq!(env.ft_balance(env.wrap.id(), &ta).await? - w0, q_quoted, "wNEAR pulled into the wallet");
+    // TA 1.7.0 WP2 (W-02, U3; wnear-unwrap-u1-u3.md V1): the pulled wNEAR is unwrapped to native
+    // NEAR, then the fee is paid from it (`cont_unwrapped`, `fee_paid`); 1.6.0 left wNEAR
+    assert_eq!(env.ft_balance(env.wrap.id(), &ta).await?, w0, "unwrapped: wNEAR flat");
+    let n1 = env.near_balance(&ta).await?;
+    assert!(n1 > n0 + q_quoted - q_quoted / 100 - NEAR / 100, "native NEAR arrived: {n0} -> {n1}");
+    let cu = events(&r, "cont_unwrapped");
+    assert_eq!((cu.len(), cu[0]["ok"].as_bool()), (1, Some(true)), "{:?}", r.logs());
+    assert_eq!(events(&r, "fee_paid")[0]["amount"], (q_quoted / 100).to_string());
     assert_eq!(
         env.near_balance(env.fees.id()).await? - fees0,
         q_quoted / 100,
         "fee on the NEAR leg (pulled wNEAR)"
     );
+    // `on_cont_unwrapped`'s own burn (chain/exec.rs BURN_CONT_UNWRAPPED_CB, 8 TGas since C70-42 B2; loading excluded)
+    let built =
+        std::fs::metadata(format!("{}/../out/trading_account.wasm", env!("CARGO_MANIFEST_DIR")))?.len();
+    let load = (35_445_963 + 1_089_295 * built) as f64 / 1e12;
+    let own: Vec<f64> = r
+        .outcomes()
+        .iter()
+        .filter(|o| o.executor_id == ta && o.logs.iter().any(|l| l.contains("cont_unwrapped")))
+        .map(|o| o.gas_burnt.as_gas() as f64 / 1e12 - load)
+        .collect();
+    println!("on_cont_unwrapped own burn {own:?} TGas (loading {load:.3})");
+    assert!(own.len() == 1 && own[0] <= 8.0, "raise lib.rs BURN_CONT_UNWRAPPED_CB: {own:?}");
+    let short = ceiling::two_x_burn(
+        "on_cont_unwrapped (256 seen ids)",
+        own[0],
+        ("chain/exec.rs", "pub(crate)", "BURN_CONT_UNWRAPPED_CB"),
+    );
+    assert!(short.is_none(), "short of the 2x rule: {short:?}");
+    ceiling::seen_clear(&env.worker, &ta).await?;
     let route: Value = env.worker.view(&ta, "get_route").args_json(json!({"id": "x1"})).await?.json()?;
     assert_eq!(route["state"], "Done");
 
@@ -882,5 +1016,209 @@ async fn intents_sell_fund_pull_and_refund() -> Result<()> {
     let route: Value = env.worker.view(&ta, "get_route").args_json(json!({"id": "x2"})).await?.json()?;
     assert_eq!(route["state"], "Refunded");
     assert_eq!(events(&r, "route_refunded").len(), 1);
+    Ok(())
+}
+
+/// TA 1.7.0 WP10 (247-gas-key.md C8, the gas rule; review M1): a continuation fired by a NEP-611 gas key (a V1
+/// transaction on a nonce lane) charges no gas to the account's day (the key pays it), as an order fire does; the
+/// same route and continuation as `intents_swap_then_continuation`.
+#[tokio::test]
+async fn intents_continuation_fired_by_a_gas_key() -> Result<()> {
+    use integration_tests::v1::{fire, panic_code, wk, Rpc};
+    use near_crypto::{KeyType, SecretKey as CSecretKey};
+    let env = account_env().await?;
+    let rpc = Rpc(env.worker.rpc_addr());
+    let intents = install_intents(&env).await?;
+    let (q, _pool, dpid) = q_pools(&env).await?;
+    let u = env.user("ixg", 10 * NEAR, (5 * NEAR, 20 * NEAR)).await?;
+    let ta = u.account.clone();
+    ok(q.call("mint").args_json(json!({"account_id": intents, "amount": "0"})).transact().await?)?;
+    ok(u.owner
+        .call(&ta, "owner_set_oneclick_config")
+        .args_json(json!({"keys": [pk_str(&key())], "max_slippage_bps": 300, "intents": intents}))
+        .deposit(NearToken::from_yoctonear(1))
+        .transact()
+        .await?)?;
+    // the automation key: a gas key, funded from outside (queue-contract Q9: the platform's float, no TA door)
+    let g = CSecretKey::from_random(KeyType::ED25519);
+    ok(u.owner
+        .call(&ta, "owner_set_automation_key")
+        .args_json(json!({"public_key": wk(&g), "allowance": "0", "gas_key": true}))
+        .deposit(NearToken::from_yoctonear(1))
+        .gas(Gas::from_tgas(60))
+        .transact()
+        .await?)?;
+    rpc.top_up(&sub(&u.owner, "hot", NEAR).await?, ta.as_str(), &g.public_key(), NEAR / 2).await?;
+    let (addr, now, amount, q_quoted) = ("ab".repeat(32), env.now_ns().await?, NEAR, NEAR / 2);
+    let quote = json!({
+        "dry": false, "swapType": "EXACT_INPUT", "depositType": "INTENTS",
+        "originAsset": format!("nep141:{}", env.wrap.id()), "destinationAsset": format!("nep141:{}", q.id()),
+        "amount": amount.to_string(), "amountIn": amount.to_string(),
+        "refundTo": ta, "refundType": "INTENTS", "recipient": ta, "recipientType": "INTENTS",
+        "slippageTolerance": 100, "minAmountOut": (q_quoted * 99 / 100).to_string(), "amountOut": q_quoted.to_string(),
+        "amountInUsd": "5.00", "amountOutUsd": "4.97", "deadline": iso(now + 600_000_000_000), "timestamp": iso(now),
+        "depositAddress": addr, "depositMemo": null, "customRecipientMsg": null});
+    let s = stable(quote.as_object().unwrap());
+    let sig = sign(&key(), &s);
+    let cont = json!({"token_out": env.meme.id(), "dexes": [env.dcl.id()], "min_final": "1"});
+    let op = json!({"IntentsSwap": {"signed_quote": s, "signature": sig, "q": q.id(), "cont": cont,
+        "cont_deadline_ns": (now + 600_000_000_000).to_string()}});
+    let reg = |t: &AccountId| json!({"StorageDeposit": {"token": t, "amount": STORAGE.to_string()}});
+    let r = env
+        .exec(
+            &u.device,
+            &ta,
+            json!([reg(q.id()), reg(env.meme.id()), {"NearDeposit": {"amount": amount.to_string()}}, op]),
+            "i1",
+            3 * NEAR,
+        )
+        .await?;
+    assert!(r.is_success() && r.receipt_failures().is_empty(), "{:?}", r.failures());
+    let route: Value = env.worker.view(&ta, "get_route").args_json(json!({"id": "i1"})).await?.json()?;
+    let cont_id: u64 = route["cont_id"].as_str().unwrap().parse()?;
+    let solver = sub(&env.root, "solverg", 5 * NEAR).await?;
+    ok(q.call("mint")
+        .args_json(json!({"account_id": solver.id(), "amount": NEAR.to_string()}))
+        .transact()
+        .await?)?;
+    ok(solver
+        .call(q.id(), "ft_transfer_call")
+        .args_json(json!({"receiver_id": intents, "amount": q_quoted.to_string(), "msg": ta.to_string()}))
+        .deposit(NearToken::from_yoctonear(1))
+        .gas(Gas::from_tgas(100))
+        .transact()
+        .await?)?;
+    let swap = json!({"FtTransferCall": {"token": q.id(), "receiver_id": env.dcl.id(), "amount": q_quoted.to_string(),
+        "msg": json!({"Swap": {"pool_ids": [dpid], "output_token": env.meme.id(), "min_output_amount": "1"}}).to_string(),
+        "gas": (80 * TGAS).to_string()}});
+    // C70-86: a relayer's swap step carries the stored output's StorageDeposit after the pull
+    let ops =
+        json!([{"IntentsPull": {"token": q.id(), "amount": q_quoted.to_string()}}, reg(env.meme.id()), swap]);
+    let day = |v: &Value| v["gas_spent_yocto"].as_str().unwrap_or("0").parse::<u128>().unwrap();
+    let before = day(&env.worker.view(&ta, "get_day").await?.json()?);
+    let r = rpc.send(ta.as_str(), &g, true, ta.as_str(), fire(cont_id, &ops)).await?;
+    assert_eq!(panic_code(&r), None, "{r}");
+    let after = day(&env.worker.view(&ta, "get_day").await?.json()?);
+    let route: Value = env.worker.view(&ta, "get_route").args_json(json!({"id": "i1"})).await?.json()?;
+    assert_eq!(route["state"], "Done", "{route}");
+    assert_eq!(after, before, "a gas key's continuation charges no day gas");
+    Ok(())
+}
+
+/// C70-86: an IntentsSwap route whose continuation output (MEME, on the real DCL) the account is NOT registered on
+/// (the funding execute registers Q only), fired by the relayer. A relayer continuation without a StorageDeposit of
+/// the stored output is `E_OUTPUT_STORAGE` with nothing sent (Q stays in intents.near, the route Funded and not
+/// pending). `[IntentsPull, StorageDeposit{MEME}, swap]` registers MEME and the output lands on the account, Done,
+/// DCL's lostfound empty. Red on 14eeb261a: the bare fire is accepted and DCL parks the MEME in its lostfound.
+#[tokio::test]
+async fn c70_86_relayer_continuation_registers_its_output() -> Result<()> {
+    use near_workspaces::types::{KeyType, SecretKey};
+    let env = account_env().await?;
+    let intents = install_intents(&env).await?;
+    let (q, _pool, dpid) = q_pools(&env).await?;
+    let u = env.user("ix86", 10 * NEAR, (5 * NEAR, 20 * NEAR)).await?;
+    let ta = u.account.clone();
+    ok(q.call("mint").args_json(json!({"account_id": intents, "amount": "0"})).transact().await?)?;
+    ok(u.owner
+        .call(&ta, "owner_set_oneclick_config")
+        .args_json(json!({"keys": [pk_str(&key())], "max_slippage_bps": 300, "intents": intents}))
+        .deposit(NearToken::from_yoctonear(1))
+        .transact()
+        .await?)?;
+    let sk = SecretKey::from_random(KeyType::ED25519);
+    ok(u.owner
+        .call(&ta, "owner_set_automation_key")
+        .args_json(json!({"public_key": sk.public_key(), "allowance": NEAR.to_string()}))
+        .deposit(NearToken::from_yoctonear(1))
+        .gas(Gas::from_tgas(50))
+        .transact()
+        .await?)?;
+    let relayer = near_workspaces::Account::from_secret_key(ta.clone(), sk, &env.worker);
+    let (addr, now, amount, q_quoted) = ("ef".repeat(32), env.now_ns().await?, NEAR, NEAR / 2);
+    let quote = json!({
+        "dry": false, "swapType": "EXACT_INPUT", "depositType": "INTENTS",
+        "originAsset": format!("nep141:{}", env.wrap.id()), "destinationAsset": format!("nep141:{}", q.id()),
+        "amount": amount.to_string(), "amountIn": amount.to_string(),
+        "refundTo": ta, "refundType": "INTENTS", "recipient": ta, "recipientType": "INTENTS",
+        "slippageTolerance": 100, "minAmountOut": (q_quoted * 99 / 100).to_string(), "amountOut": q_quoted.to_string(),
+        "amountInUsd": "5.00", "amountOutUsd": "4.97", "deadline": iso(now + 600_000_000_000), "timestamp": iso(now),
+        "depositAddress": addr, "depositMemo": null, "customRecipientMsg": null});
+    let s = stable(quote.as_object().unwrap());
+    let sig = sign(&key(), &s);
+    let cont = json!({"token_out": env.meme.id(), "dexes": [env.dcl.id()], "min_final": "1"});
+    let op = json!({"IntentsSwap": {"signed_quote": s, "signature": sig, "q": q.id(), "cont": cont,
+        "cont_deadline_ns": (now + 600_000_000_000).to_string()}});
+    let reg = |t: &AccountId| json!({"StorageDeposit": {"token": t, "amount": STORAGE.to_string()}});
+    // the funding registers Q only: the account is not registered on the continuation's output
+    let fund = json!([reg(q.id()), {"NearDeposit": {"amount": amount.to_string()}}, op]);
+    let r = env.exec(&u.device, &ta, fund, "i1", 3 * NEAR).await?;
+    assert!(r.is_success() && r.receipt_failures().is_empty(), "{:?}", r.failures());
+    let meme_reg = || async {
+        let v: Value = env
+            .worker
+            .view(env.meme.id(), "storage_balance_of")
+            .args_json(json!({"account_id": ta}))
+            .await?
+            .json()?;
+        anyhow::Ok(!v.is_null())
+    };
+    assert!(!meme_reg().await?, "not registered on MEME");
+    let route: Value = env.worker.view(&ta, "get_route").args_json(json!({"id": "i1"})).await?.json()?;
+    let cont_id: String = route["cont_id"].as_str().unwrap().to_string();
+    let solver = sub(&env.root, "solver86", 5 * NEAR).await?;
+    ok(q.call("mint")
+        .args_json(json!({"account_id": solver.id(), "amount": NEAR.to_string()}))
+        .transact()
+        .await?)?;
+    ok(solver
+        .call(q.id(), "ft_transfer_call")
+        .args_json(json!({"receiver_id": intents, "amount": q_quoted.to_string(), "msg": ta.to_string()}))
+        .deposit(NearToken::from_yoctonear(1))
+        .gas(Gas::from_tgas(100))
+        .transact()
+        .await?)?;
+    let pull = json!({"IntentsPull": {"token": q.id(), "amount": q_quoted.to_string()}});
+    let swap = json!({"FtTransferCall": {"token": q.id(), "receiver_id": env.dcl.id(), "amount": q_quoted.to_string(),
+        "msg": json!({"Swap": {"pool_ids": [dpid], "output_token": env.meme.id(), "min_output_amount": "1"}}).to_string(),
+        "gas": (80 * TGAS).to_string()}});
+    let fire = |ops: Value| {
+        relayer
+            .call(&ta, "execute_order")
+            .args_json(json!({"order_id": cont_id, "ops": ops}))
+            .gas(Gas::from_tgas(300))
+            .transact()
+    };
+    let lostfound = || async {
+        anyhow::Ok(
+            env.worker.view(env.dcl.id(), "list_lostfound").args_json(json!({})).await?.json::<Value>()?,
+        )
+    };
+    let bare = fire(json!([pull.clone(), swap.clone()])).await?;
+    if bare.is_success() {
+        evidence("C70-86 RED: relayer continuation, no StorageDeposit", &bare);
+        panic!(
+            "relayer continuation without the output's StorageDeposit accepted: MEME on the account {}, DCL lostfound {}",
+            env.ft_balance(env.meme.id(), &ta).await?,
+            lostfound().await?
+        );
+    }
+    fails_with(&bare, "E_OUTPUT_STORAGE");
+    assert_eq!(mt_balance(&env, &intents, ta.as_str(), q.id()).await?, q_quoted, "nothing pulled");
+    let route: Value = env.worker.view(&ta, "get_route").args_json(json!({"id": "i1"})).await?.json()?;
+    assert_eq!(
+        (route["state"].as_str(), route["pending"].as_bool()),
+        (Some("Funded"), Some(false)),
+        "{route}"
+    );
+    assert!(!meme_reg().await?, "nothing sent");
+    let r = fire(json!([pull, reg(env.meme.id()), swap])).await?;
+    assert!(r.is_success() && r.receipt_failures().is_empty(), "{:?}", r.failures());
+    evidence("C70-86 relayer continuation pull + StorageDeposit + swap", &r);
+    println!("C70-86 relayer continuation with the output's registration: burnt {:.1} TGas", burnt(&r));
+    assert!(meme_reg().await?, "registered on MEME");
+    assert!(env.ft_balance(env.meme.id(), &ta).await? > 0, "MEME landed on the account");
+    assert_eq!(lostfound().await?, json!({}), "nothing parked in DCL's lostfound");
+    let route: Value = env.worker.view(&ta, "get_route").args_json(json!({"id": "i1"})).await?.json()?;
+    assert_eq!(route["state"], "Done");
     Ok(())
 }

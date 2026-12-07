@@ -32,8 +32,12 @@ fn legacy_fixtures_present_and_match_sha256sums() {
         "factory_v1_4_1",
         "factory_v1_4_3",
         "factory_v1_4_4",
+        // v1.6.1: the published mainnet 1.6.0 code (fetched by code hash 53kXHafS…)
+        "trading_account_v1_6_0",
+        // crates P4: the published mainnet 1.5.0 code (view_global_contract_code G2Rfp2PC…, registry P21)
+        "trading_account_v1_5_0",
     ] {
         assert!(sums.contains(&format!("  {name}.wasm")), "{name} not in SHA256SUMS");
     }
-    assert_eq!(n, 13);
+    assert_eq!(n, 15);
 }

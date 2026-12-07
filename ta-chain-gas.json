@@ -1,0 +1,135 @@
+{
+  "_doc": "The trading account's Chain gas, one entry per deployable TA version, TGas unless named _gas. CHAIN_OVERHEAD_TGAS = 2 x GAS_CHAIN_VIEW + sum(chain_callbacks_tgas) + 6 x GAS_ACTION; MAX_CHAIN_GAS = MAX_TX_GAS_TGAS - GAS_OVERHEAD - GAS_CALLBACK - 2 x GAS_ACTION. GAS_FEE_HOP (lib.rs; absent where the version takes no fee hop) = 5 + (12 + 10 + GAS_CALLBACK + 2 x GAS_PER_ACTION) + 2 x GAS_PER_ACTION (on_sell_fee's own term 12 since C70-42 B2, 5 before); GATE_EXTRA_TGAS (venues/tax.rs) = GAS_TAX_VIEW + GAS_TAX_GATE_CB + 2 x GAS_PER_ACTION. GAS_CONT_UNWRAP (chain/exec.rs; absent where a continuation never unwraps its pull) = GAS_NEAR_WITHDRAW 10 + ceil(cb_gas(BURN_CONT_UNWRAPPED_CB 9 + CB_MARGIN)) (3 before C70-42 B2) + 2 x GAS_ACTION. GAS_FUND = GAS_VERIFIER 50 + GAS_CHAIN_CB + GAS_ACTION; GAS_CHAIN_CB (chain/mod.rs) is on_chain_funded's, on_cont_pulled's and on_cont_swapped's own budget. GAS_OVERHEAD (policy.rs) is what execute keeps for itself; the clients attach the run budget + GAS_OVERHEAD + 10. KELYTRA_SETUP_TGAS (venues/kelytra.rs) = 10 + 2 x GAS_REGISTER 10 + GAS_CB_REGISTERED - GAS_CALLBACK, a Kelytra setup trade's op gas. SELL_UNWRAP_TGAS and SELL_MEASURE_TGAS (unwrap.rs; absent where a wNEAR-paid sell keeps its proceeds as wNEAR) = ceil(U1_GAS) and 2 x (GAS_BALANCE_VIEW 5 + GAS_ACTION) + GAS_CALLBACK + GAS_ACTION, what a wNEAR-paid sell's run adds (C70-35). Every client that attaches gas (signer, trade core, executor) reads its account's entry (X70-38). Pinned both ways: each TA crate's tests/chain_gas_file.rs computes its version's entry from its own constants, and @nt/facts chain-gas-file.test.ts compares TA_CHAIN_GAS with this file. SYNC_ALL_PAGES_TGAS (absent where the version has no config sync) is how a caller syncs every page, rule B (CTO 25 Nov 03:10Z, Phase 3 resolved <= 500): ceil(2 x the reachable worst callback burn + the fixed part) = 496 TGas for one sync_platform_config naming every page (or no argument). Measurements, not TA constants: contracts/tests v170_pages.rs worst_read_all_pages_attach holds every row <= 500 and pins SYNC_ALL_PAGES_TGAS; chain_gas_file.rs bounds SYNC_ALL_PAGES_TGAS (MIN_SYNC_GAS..=MAX_TX_GAS_TGAS). `route` (1.7.0 on, C70-42 B5; Op::Route, chain/route.rs): MAX_ROUTE_LEGS, MIN_SWAP_GAS and the terms of a route's budgets, on_route_layer's cb_gas(BURN_ROUTE_LAYER_BASE + legs x BURN_ROUTE_LAYER_PER_LEG + mids x BURN_ROUTE_PER_MID + CB_MARGIN) (the legs and middles it reads plus the most of any later layer), on_route_settled's cb_gas(BURN_ROUTE_SETTLED + last-layer legs x BURN_ROUTE_PER_LEG + CB_MARGIN + rebases x BURN_ROUTE_REBASE) and the execute's GAS_ROUTE_EXEC = legs x ROUTE_EXEC_PER_LEG + middles x ROUTE_EXEC_PER_MID (rule 15: G_route <= MAX_CHAIN_GAS); `fills`, a venue's route-leg gas as measured, and `shapes`, a measured shape's need (the smallest attach that lands; one less is refused E_GAS with nothing moved). A client prices a route's gas from these rows, never a fixed figure (B4 ruling 6). Pinned: chain_gas_file.rs computes the constants from the TA's; contracts/tests v170_route_gas.rs, v170_route_revshare.rs and v170_route_op.rs assert each row they name equals what they measure.",
+  "1.6.0": {
+    "source": "contracts/trading-account at monorepo cca18512 (TA 1.6.0 as frozen and deployed, tag v1.6.0, docs/contract-report.md:9): chain/mod.rs:49-65, lib.rs:51-54, policy.rs:12, venues/tax.rs:29-33 (GAS_TAX_GATE_CB 8; no GAS_FEE_HOP), venues/kelytra.rs:47-61 (KELYTRA_SETUP_TGAS: storage 10 + 2 x register_balance 10 + GAS_CB_REGISTERED 205 - GAS_CALLBACK 10). 1.6.1 (never published) has the same chain gas.",
+    "GAS_CHAIN_VIEW": 5,
+    "GAS_ACTION": 5,
+    "callback_inputs": {
+      "GAS_CHAIN_CB": 10
+    },
+    "chain_callbacks_tgas": [10, 10, 10, 10],
+    "CHAIN_OVERHEAD_TGAS": 80,
+    "GAS_FUND": 65,
+    "GAS_OVERHEAD": 15,
+    "GAS_CALLBACK": 10,
+    "GAS_PER_ACTION": 5,
+    "MAX_TX_GAS_TGAS": 300,
+    "MAX_CHAIN_GAS": 265,
+    "GATE_EXTRA_TGAS": 23,
+    "GAS_CHAIN_CB": 10,
+    "KELYTRA_SETUP_TGAS": 225,
+    "SHARDS_SOLD_EXTRA_TGAS": 165
+  },
+  "1.7.0": {
+    "source": "contracts/trading-account on wp4/gas-fit (card queue-contract, GAS_CALLBACK 10 -> 14) and qc-wp5b-w4 (WP5b Q-E: every budget at least 2x its measured burn at 2.0 MB loading: GAS_OVERHEAD 15 -> 19, GAS_CHAIN_CB 10 -> 12, GAS_TAX_GATE_CB 10 -> 15, BURN_CHAIN_SETTLED_CB 6 -> 8, Kelytra GAS_CB_REGISTERED's own term 5 -> 10; W12, CTO 25 Nov 10:59Z: on_kelytra_deposited's and on_kelytra_swapped's own terms 5 -> 9, so KELYTRA_SETUP_TGAS 230 -> 238 and a plain Kelytra buy / sell 175 -> 183 / 165 -> 173, and on_nearrr_tax's own 8 -> 9, a Nearrr buy 220 -> 221. The crossing, for 1.7.0 accounts only (the CTO accepted the builder shape 25 Nov 11:12Z and the other 11:56Z; the clients attach 316, counting the setup's two extra planned calls from 1.7.0): a Kelytra setup buy + StorageDeposit (+ a builder) needs 306 / 307 TGas (298 / 299 before, the setup's +8), past a 300 attach, on a device execute and on a relayer order fire; a 1.7.0 client attaches up to MAX_TX_GAS_TGAS 1,000, the protocol's per-transaction cap (docs/facts/external-facts.md A1), and every single-execute shape of trading-account src/tests/v170_gas_fit.rs attaches at most 500 (A3; it prints each shape's EDGE and the largest); CTO 25 Nov 13:38Z, one rule (every fixed budget at least 2x its max-input worst burn, the max-input worst at most half; tests/tests/v170_wp5b_rows.rs wp5b_cb_*_at_max_inputs): GAS_CALLBACK 14 -> 22, GAS_CHAIN_CB 12 -> 20, BURN_CHAIN_MEASURED_CB 8 -> 14, BURN_CHAIN_SETTLED_CB 8 -> 22, GAS_TAX_GATE_CB 15 -> 19, so chain_callbacks 13 / 13 -> 19 / 27, CHAIN_OVERHEAD_TGAS 66 -> 86, GAS_FUND 67 -> 75, MAX_CHAIN_GAS 957 -> 949, GAS_FEE_HOP 54 -> 62, GATE_EXTRA_TGAS 30 -> 34; KELYTRA_SETUP_TGAS 238 and GAS_CONT_UNWRAP 28 unchanged (GAS_CALLBACK cancels); the Nearrr own terms at max inputs (on_nearrr_before 12 -> 18, on_nearrr_tax 9 -> 17, venues/factory.rs) make a Nearrr buy declare 221 -> 235 (not in this entry: packages/trade pads.ts and apps/signer venues.ts NEARRR_BUY_GAS). Every 1.7.0 swap's run +8, a fee-hop sell +16, a Chain +28 (+8 with a fund leg, +4 gated). The 300-500 rule (CTO 25 Nov 11:56Z), crossings past a 300 attach this change names, for 1.7.0 accounts only, each under 500 and landed by a sandbox row: Plach 265 and Shards sell 100 need 316 (attach 326), a Rhea 200 fee-hop sell 313 (+ StorageDeposit 328), a DCL 150 fee-hop sell with 2 StorageDeposits 293 (attach 303), a Kelytra setup buy + StorageDeposit 314 (+ builder 315, clients attach 324), a Nearrr buy + its StorageDeposit 301 (attach 311; + an unwrap 316, attach 326), a curve trade at MAX_CURVE_GAS 250 301 (attach 311), the DEX Chain 80/80 with both deposits 335 (attach 345); the largest v170_gas_fit shape is the Kelytra setup sell with the fee hop, need 361, attach 371 (docs/contracts/ta-170-wp5b-layout.md section 11.1); Chain, up to MAX_CHAIN_GAS, F25b (CTO 25 Nov 15:1xZ: a Chain attaches up to MAX_CHAIN_GAS, MAX_TX_GAS_TGAS - GAS_OVERHEAD - GAS_CALLBACK - 2 x GAS_ACTION; the 500 line is NEP-539's chunk conversion cap, not attached gas, so past 300 every shape rests on one fact, F25b in docs/releases/routing-end-state.md, landed by canary A item 9 in docs/contracts/ta-final-plan.md section 6.8 before 1.7.0 goes live): a Chain sell 150/150 to NEAR with the fee hop 488 -> 524, a classic 80 + curve 250 Chain buy with 2 deposits 479 -> 507, its fee-hop form 533 -> 569); card queue-contract W24 (CTO 25 Nov 13:38Z, one rule: GAS_OVERHEAD = ceil(2 x the worst no-close door at max inputs), accepted 25 Nov): GAS_OVERHEAD 19 -> 28, 2x the worst no-close door, execute_order of the Chain fire with excess over max_mid at 13.761 TGas with loading at 2.0 MB (tests/tests/v170_wp5b_rows.rs wp5b_entry_gas_overhead_at_max_inputs; the full-index funding execute with its room close, 15.986, fits within 28), so MAX_CHAIN_GAS 949 -> 940 (1000 - 28 - 22 - 2 x 5) and every 1.7.0 need and attach +9 (execute keeps GAS_OVERHEAD once: check_gas, the fee hop check): the crossings above at 28 are Plach 265 and Shards sell 100 325 (attach 335), the Rhea 200 fee-hop sell 322 (+ StorageDeposit 337), the DCL 150 fee-hop sell with 2 StorageDeposits 302 (attach 312), the Kelytra setup buy + StorageDeposit 323 (+ builder 324, clients attach 333), the Nearrr buy + its StorageDeposit 310 (attach 320; + an unwrap 325, attach 335), the curve trade at MAX_CURVE_GAS 250 310 (attach 320), the DEX Chain 80/80 with both deposits 344 (attach 354), each under 500; the largest v170_gas_fit shape, the Kelytra setup sell with the fee hop, needs 370 (attach 380); the new crossings at 28 (run 263-271 crosses the attach, 273-281 the need; docs/contracts/ta-170-wp5b-layout.md section 11.1 lists every shape with its sandbox row): the need, the Kelytra setup buy or sell alone 308 (attach 318), the DCL 150 fee-hop sell with 2 StorageDeposits 302 (attach 312), a tax-gated Rhea 200 order fire with the output's StorageDeposit 309 (attach 319), a continuation with a DCL 150 leg and the output's registration 303 (the executor attaches the need); the attach, a bare Nearrr buy 295 (attach 305), a tax-gated Rhea 200 order fire 294 (attach 304), a Rhea 200 buy with a NearDeposit and 2 StorageDeposits 298 (attach 308); named here for the first time though past 300 at 19 already: a Plach 265 buy with PlachRegisterAssets 335 (+ StorageDeposit 350; attach 345 / 360), tax-gated Plach 265 fires up to 399 (attach 409, view gas 20), and continuations, need = 138 + the leg (153 with the output's registration, chain/exec.rs need; attached exactly by the executor's continuationGasTgas), up to 418 at a Plach 265 leg with its registration (the largest non-Chain attach, landed by contracts/tests/tests/v170_routes.rs w24_cont_plach_265_with_registration_at_the_executor_attach); the F25b Chains: the sell 150/150 to NEAR with the fee hop 524 -> 533, the classic 80 + curve 250 buy with 2 deposits 507 -> 516, its fee-hop form 569 -> 578); card queue-contract W33 (the same one rule, CTO 25 Nov 13:38Z; tests/tests/venues_kelytra.rs wp5b_cb_kelytra_at_max_inputs, its first run: seen_orders full at 256 x 64 B grows STATE, which every Kelytra callback reads and writes whole): the Kelytra own terms on_kelytra_registered 10 -> 14 (2x 6.947), on_kelytra_deposited 9 -> 13 (2x 6.401), on_kelytra_swapped 9 -> 13 (2x 6.414), so GAS_CB_SWAPPED 106 -> 110, GAS_CB_DEPOSITED 155 -> 163, GAS_CB_REGISTERED 230 -> 242, KELYTRA_SETUP_TGAS 238 -> 250 (exactly MAX_CURVE_GAS 250, a compile-time assert in venues/kelytra.rs), a plain Kelytra buy / sell 183 -> 191 / 173 -> 181 (packages/trade pads.ts KELYTRA_PLAIN_GAS, apps/signer venues.ts KELYTRA_GAS): the Kelytra setup buy + StorageDeposit needs 335 (+ builder 336, clients attach 345), the setup buy or sell alone 320 (attach 330), the setup sell with the fee hop 382 (attach 392), each under 500): chain/mod.rs (GAS_CHAIN_CB, GAS_FUND, CHAIN_OVERHEAD_TGAS, MAX_CHAIN_GAS), chain/exec.rs (BURN_CHAIN_*_CB, GAS_CONT_UNWRAP), lib.rs (GAS_CALLBACK, GAS_FEE_HOP, cb_gas, CB_MARGIN), policy.rs (GAS_OVERHEAD), venues/tax.rs (GATE_EXTRA_TGAS), venues/kelytra.rs (KELYTRA_SETUP_TGAS); card queue-contract W39 (C70-35, owner Q9 \"sells pay native NEAR\"): a sell whose venue pays wNEAR (a RevShare curve sell, a Kelytra sell) unwraps what it credited in its settle, its gas part of the need: SELL_UNWRAP_TGAS 31 (unwrap.rs U1_GAS rounded up) on both, SELL_MEASURE_TGAS 47 more on a RevShare sell (2 wNEAR views + on_wnear_credited at GAS_CALLBACK + 3 actions); the crossings past 300 at the clients' op gas (RevShare sell 95, Kelytra plain sell 181): a RevShare sell with the fee hop needs 295 (attach 305), a Kelytra plain sell with the fee hop 334 (attach 344), a Kelytra setup sell 351 (attach 361), with the fee hop 413 (attach 423), each under 500 and landed by a sandbox row (docs/contracts/ta-170-wp5b-layout.md section 11.1): unwrap.rs (SELL_UNWRAP_TGAS, MEASURE_TGAS); qc-wp5b-b2 (C70-42 slice B B2, CTO 26 Nov: BURN_U1_CB 3 -> 8 by the 2x rule from on_refund_unwrapped's 5.683 TGas at 2.0 MB with a full seen-id table, contracts/tests/tests/v170_route_op.rs u1_report_at_full_seen_ids): U1_GAS 30.18 -> 35.18, SELL_UNWRAP_TGAS 31 -> 36, every wNEAR-paid sell +5 (RevShare sell with the fee hop need 300 attach 310, Kelytra plain sell with the fee hop 339 / 349, Kelytra setup sell 356 / 366, with the fee hop 418 / 428); then the same rule on every fixed callback budget (v170_config.rs cb_table): on_sell_fee's own term 5 -> 12 so GAS_FEE_HOP 62 -> 69 (every fee-hop sell +7), on_shards_sold's 5 -> 12 so SHARDS_SOLD_EXTRA_TGAS (GAS_SHARDS_SOLD_CB - GAS_CALLBACK, per version from here: 1.6.0 165) 165 -> 172, BURN_CONT_UNWRAPPED_CB 3 -> 8 so GAS_CONT_UNWRAP 28 -> 33; with both, the RevShare sell with the fee hop needs 307 (attach 317), the Kelytra plain sell with the fee hop 346 (attach 356), the Kelytra setup sell with the fee hop 425 (attach 435), and a Shards sell at 100 332 (attach 342)",
+    "GAS_CHAIN_VIEW": 5,
+    "GAS_ACTION": 5,
+    "callback_inputs": {
+      "contract_loading_base_gas": 35445963,
+      "contract_loading_byte_gas": 1089295,
+      "WASM_MAX_BYTES": 2000000,
+      "CB_MARGIN": 2,
+      "BURN_CHAIN_MEASURED_CB": 14,
+      "BURN_CHAIN_SETTLED_CB": 22
+    },
+    "chain_callbacks_tgas": [19, 27],
+    "CHAIN_OVERHEAD_TGAS": 86,
+    "GAS_FUND": 76,
+    "GAS_OVERHEAD": 26,
+    "GAS_CALLBACK": 23,
+    "GAS_PER_ACTION": 5,
+    "MAX_TX_GAS_TGAS": 1000,
+    "MAX_CHAIN_GAS": 941,
+    "GAS_FEE_HOP": 70,
+    "GATE_EXTRA_TGAS": 34,
+    "GAS_CONT_UNWRAP": 34,
+    "GAS_CHAIN_CB": 21,
+    "KELYTRA_SETUP_TGAS": 247,
+    "SELL_UNWRAP_TGAS": 36,
+    "SHARDS_SOLD_EXTRA_TGAS": 172,
+    "SELL_MEASURE_TGAS": 48,
+    "GAS_MT_TRANSFER": 12,
+    "SYNC_ALL_PAGES_TGAS": 496,
+    "route": {
+      "MAX_ROUTE_LEGS": 16,
+      "MIN_SWAP_GAS": 20,
+      "BURN_ROUTE_LAYER_BASE": 10,
+      "BURN_ROUTE_LAYER_PER_LEG": 3,
+      "BURN_ROUTE_PER_MID": 1,
+      "BURN_ROUTE_SETTLED": 14,
+      "BURN_ROUTE_PER_LEG": 2,
+      "BURN_ROUTE_REBASE": 13,
+      "ROUTE_EXEC_PER_LEG": 2,
+      "ROUTE_EXEC_PER_MID": 3,
+      "fills": {
+        "rhea_classic": {
+          "refunds_at": 45,
+          "fills_at": 80,
+          "row": "contracts/tests/tests/v170_route_op.rs wp5b_entry_route_at_max_inputs (B2 ruling 3: a Rhea classic route leg under wrap.near's ft_transfer_call)"
+        }
+      },
+      "shapes": {
+        "revshare_one_layer": {
+          "need": 360,
+          "row": "contracts/tests/tests/v170_route_revshare.rs route_revshare_one_layer_measured"
+        },
+        "revshare_last_shape_a": {
+          "need": 422,
+          "row": "contracts/tests/tests/v170_route_revshare.rs route_revshare_last_at_the_need"
+        },
+        "mixed_last_fee_hop": {
+          "need": 733,
+          "row": "contracts/tests/tests/v170_route_revshare.rs route_mixed_last_fee_hop"
+        },
+        "rs38_fan_widest": {
+          "need": 930,
+          "row": "contracts/tests/tests/v170_route_gas.rs rs38_fan_widest_layer_and_settle_holds (5 legs at 80 to 5 middles, 5 legs at MIN_SWAP_GAS each failing; 6 middles refused E_GAS)"
+        },
+        "rs38_one_middle_widest_last": {
+          "need": 734,
+          "row": "contracts/tests/tests/v170_route_gas.rs rs38_one_middle_widest_last_layer (1 leg at 80 to one middle, 15 share legs at MIN_SWAP_GAS each failing; MAX_ROUTE_LEGS)"
+        },
+        "gf_r13_one_layer_widest_filled": {
+          "need": 996,
+          "row": "contracts/tests/tests/v170_route_gas.rs gf_r13_one_layer_widest (10 legs at 80 filling; 11 refused E_GAS)"
+        },
+        "gf_r5_three_layers": {
+          "need": 498,
+          "row": "contracts/tests/tests/v170_route_gas.rs gf_rows_at_their_need (3 layers x 1 leg at 80)"
+        },
+        "gf_r6_four_layers_five_legs": {
+          "need": 740,
+          "row": "contracts/tests/tests/v170_route_gas.rs gf_rows_at_their_need (4 layers, 5 legs at 80)"
+        },
+        "gf_r7_split_in_layer_two": {
+          "need": 438,
+          "row": "contracts/tests/tests/v170_route_gas.rs gf_rows_at_their_need (2 layers, a 2-leg split in layer 2, at 80)"
+        },
+        "gf_r9_two_middles_fan_in": {
+          "need": 567,
+          "row": "contracts/tests/tests/v170_route_gas.rs gf_rows_at_their_need (2 middles in one layer, then fan-in, at 80)"
+        },
+        "gf_r10_direct_beside_branch": {
+          "need": 436,
+          "row": "contracts/tests/tests/v170_route_gas.rs gf_rows_at_their_need (a direct leg beside a 2-layer branch, at 80)"
+        },
+        "gf_r11_skip_layer_middle": {
+          "need": 722,
+          "row": "contracts/tests/tests/v170_route_gas.rs gf_rows_at_their_need (a skip-layer middle beside a 3-layer branch, at 80)"
+        },
+        "gf_r3_classic_then_plach": {
+          "need": 346,
+          "row": "contracts/tests/tests/v170_route_mids.rs rs5_real_classic_then_plach_depth_2 (GF-R3: real Rhea classic then real Plach, depth 2, NEAR/10)"
+        },
+        "gf_r8_shards_q_shards": {
+          "need": 318,
+          "row": "contracts/tests/tests/v170_route_mids.rs rs7_shards_sell_q_shards_buy (GF-R8: a real ShardsSell to Q, then a ShardsBuy with the Q)"
+        },
+        "gf_r8_curve_sell_q_classic": {
+          "need": 423,
+          "row": "contracts/tests/tests/v170_route_revshare.rs rs7_curve_sell_q_classic (GF-R8: a real Patata CurveSell to Q, then a Rhea classic swap with the Q)"
+        }
+      }
+    }
+  }
+}

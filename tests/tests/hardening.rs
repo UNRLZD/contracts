@@ -127,7 +127,7 @@ async fn fix4_factory_storage_paid_by_deposit() -> anyhow::Result<()> {
             .call(env.factory.id(), "create_account")
             .args_json(json!({"device_public_key": pk, "caps": caps_json((NEAR, NEAR))}))
             .deposit(NearToken::from_yoctonear(dep))
-            .gas(Gas::from_tgas(100))
+            .gas(CREATE_GAS)
             .transact()
             .await?)?;
         let locked =
@@ -142,7 +142,20 @@ async fn fix4_factory_storage_paid_by_deposit() -> anyhow::Result<()> {
             .flatten()
             .find_map(|a| a["Transfer"]["deposit"].as_str().map(|d| d.parse::<u128>().unwrap()))
             .expect("Transfer action");
-        println!("create #{i}: factory storage locked {locked} yocto, account got {transferred} of {dep}");
+        // 1.7.0 (platform kind, review M2): the factory also sends the config allocation it pays from its
+        // own balance (`allocation_paid`), and keeps that payment's record (`ga` ‖ account: 16 B value,
+        // the protocol's 40 B a record): both are the factory's by design, not the creator's deposit
+        let acc = env.account_for(owner.id()).await?;
+        let paid: u128 = r
+            .logs()
+            .iter()
+            .filter_map(|l| l.strip_prefix("EVENT_JSON:"))
+            .filter_map(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+            .find(|v| v["event"] == "allocation_paid")
+            .map_or(0, |v| v["data"]["amount"].as_str().unwrap().parse().unwrap());
+        let record = if paid > 0 { (2 + acc.as_str().len() as u128 + 16 + 40) * 10u128.pow(19) } else { 0 };
+        let (transferred, locked) = (transferred - paid, locked - record);
+        println!("create #{i}: factory storage locked {locked} yocto, account got {transferred} of {dep} (+{paid} allocation)");
         assert!(transferred + locked <= dep, "factory pays its own entry storage ({locked}) out of pocket");
     }
     Ok(())

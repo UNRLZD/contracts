@@ -34,7 +34,7 @@ async fn place(
 async fn fire(by: &Account, u: &User, id: &str, ops: Value) -> anyhow::Result<ExecutionFinalResult> {
     Ok(by
         .call(&u.account, "execute_order")
-        .args_json(json!({"order_id": id, "ops": ops}))
+        .args_json(json!({"order_id": id, "ops": ops, "revision": "0"}))
         .gas(Gas::from_tgas(250))
         .transact()
         .await?)
@@ -79,7 +79,7 @@ async fn v148_unlimited_by_default_then_opt_in() -> anyhow::Result<()> {
     let amt = NEAR / 100;
     for i in 0..22 {
         let id = place(&env, &u, &wrap, &meme, amt, 1).await?;
-        let r = fire(&auto, &u, &id, env.buy_ops(amt, 1, i == 0)).await?;
+        let r = fire(&auto, &u, &id, env.buy_ops(amt, 1, true)).await?;
         assert!(r.logs().iter().any(|l| l.contains("order_filled")), "fire {i}: {:?}", r.failures());
     }
     assert_eq!(week(&env, &u.account).await?["spent_yocto"], "0");
@@ -106,7 +106,7 @@ async fn v148_unlimited_by_default_then_opt_in() -> anyhow::Result<()> {
     let id = place(&env, &u, &wrap, &meme, NEAR / 10, unreachable).await?;
     let mut fired = 0u128;
     for _ in 0..25 {
-        let r = fire(&auto, &u, &id, env.buy_ops(NEAR / 10, unreachable, false)).await?;
+        let r = fire(&auto, &u, &id, env.buy_ops(NEAR / 10, unreachable, true)).await?;
         if !r.is_success() {
             fails_with(&r, "E_RELAYER_WEEKLY");
             break;
@@ -159,7 +159,9 @@ async fn v148_key_allowance_bounds_unlimited_fires() -> anyhow::Result<()> {
     for _ in 0..200 {
         match auto
             .call(&u.account, "execute_order")
-            .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 100, unreachable, fired == 0)}))
+            .args_json(
+                json!({"order_id": id, "ops": env.buy_ops(NEAR / 100, unreachable, true), "revision": "0"}),
+            )
             .gas(Gas::from_tgas(250))
             .transact()
             .await
@@ -202,7 +204,9 @@ async fn v148_factory_automation_without_weekly_is_unlimited() -> anyhow::Result
         .args_json(json!({"device_public_key": device.public_key(),
             "automation": {"public_key": ak.public_key(), "allowance": NEAR.to_string()}}))
         .deposit(NearToken::from_near(5))
-        .gas(Gas::from_tgas(100))
+        // the terminal's gas with an automation key (packages/trade/src/onboarding.ts); 1.7.0's
+        // platform-kind init with a key needs more than 100 TGas (review M2)
+        .gas(CREATE_GAS)
         .transact()
         .await?)?;
     let acc = env.account_for(owner.id()).await?;

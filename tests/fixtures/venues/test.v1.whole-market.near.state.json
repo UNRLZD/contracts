@@ -1,0 +1,34 @@
+{
+"account_id": "test.v1.whole-market.near",
+"block_height": 219002235,
+"block_hash": "2cP83rvAJ4Ls6Z2G68Jj1nBkvMPzpZb5nEs2HC1pDRU2",
+"storage_usage": 149124,
+"rpc": "https://free.rpc.fastnear.com",
+"refresh": "python3 contracts/scripts/state_snapshot.py --all",
+"values": [
+{
+"key": "AAkAAABtbzRhLm5lYXI=",
+"value": "QP50mBKSu/HtBzTNAwAAAA=="
+},
+{
+"key": "ABEAAAB3aG9sZS1tYXJrZXQubmVhcg==",
+"value": "WtsNxJeyY1PWeRgP9QAAAA=="
+},
+{
+"key": "ABQAAAB2MS53aG9sZS1tYXJrZXQubmVhcg==",
+"value": "9PDz+KxlGLjaxiFvTDAAAA=="
+},
+{
+"key": "AEAAAABlNTRjMGI4N2RlMTUxZGU2MDhlMGNmYjlmMzFjMmE3MDAwMTIxOWI5ZmQ2YTg1YmUzNmQxMDg5Yzk1YWY4NTFi",
+"value": "cjWJqrKwiTv0RNZ6CAAAAA=="
+},
+{
+"key": "AQ==",
+"value": "CAAAAGZ0LTEuMC4wCgAAAFRlc3QgVG9rZW4EAAAAVEVTVAABHQAAAGh0dHBzOi8vZXhhbXBsZS5jb20vdGVzdC5qc29uABg="
+},
+{
+"key": "U1RBVEU=",
+"value": "FAAAAHYxLndob2xlLW1hcmtldC5uZWFyAAEAAAAAAAAAAApbwTiTjUTGTTEAAH0AAAAAAAAAAQAAAAE="
+}
+]
+}

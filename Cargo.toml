@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["owner-auth", "trading-account", "factory", "mocks/mock-ft", "mocks/global-deployer", "mocks/mock-plach", "mocks/gas-burner", "tests"]
+members = ["owner-auth", "trading-account", "factory", "mocks/mock-ft", "mocks/global-deployer", "mocks/mock-plach", "mocks/gas-burner", "mocks/mock-venue", "mocks/mock-adapter", "tests"]
 
 [workspace.dependencies]
 # default-features = false: no wee_alloc (RUSTSEC-2022-0054); the default Rust wasm allocator is used.
-near-sdk = { version = "5.29.1", default-features = false }
+near-sdk = { version = "5.30.2", default-features = false }
 
 # v1.4.3 (CARGOLINT-001/002): shared lints for the contract crates (`[lints] workspace = true`).
 [workspace.lints.rust]

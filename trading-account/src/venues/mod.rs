@@ -51,7 +51,15 @@ pub const GAS_CURVE_CLAIM: u64 = 60;
 /// Per-kind storage extras (native NEAR attached on top of a payable buy's amount). Capped here,
 /// never caller-chosen.
 pub const VISTA_BUY_STORAGE: u128 = 1_250_000_000_000_000_000_000; // 0.00125 N (C 3Na2ztR1)
-pub const NIRA_BUY_STORAGE: u128 = 20_000_000_000_000_000_000_000; // 0.02 N (C Hr4K6RwdhE)
+/// Nira's storage part: curve10.latedata9580.near (code 8KDKBoNcebETnMXMmDWQ2fTB3nk2y6k4WbKJVXGv4PtU)
+/// keeps 0.02 N of the deposit on a buyer's FIRST buy of a launch and trades the whole deposit on
+/// every later one (per buyer per launch). Mainnet `get_storage_balance{account_id, launch_id}`
+/// (near.drpc.org, block 223,145,493) of 0fb5bdc4d3ee4230.trade.unrlzd.near on ncat-270cba21:
+/// total 0.02 = factory_storage_cost 0.00766 + child_registration_allowance 0.01234; null on a launch
+/// it never bought. Its first buy DG8p6CxczhLqYVdXGe32r2bq2k67mVxeTH1UdfLomBcm: deposit 0.06, nearpad
+/// amount_in 0.04; its second 8B72GtaXeAvb4wmiZfDTM349VABT9YKr1pxFhjtdK5DG: 0.06, 0.06. Attached only
+/// on a `setup` buy (factory.rs).
+pub const NIRA_BUY_STORAGE: u128 = 20_000_000_000_000_000_000_000; // 0.02 N
 /// Kelytra `register_balance` deposit per token (C).
 /// meme.cooking registration cap: the account (0.02 N) + 6 memes (0.005 N each).
 pub const MEME_STORAGE_MAX: u128 = 50_000_000_000_000_000_000_000; // 0.05 N
@@ -116,7 +124,16 @@ pub fn aidols_quote(pad: AidolsPad, wrap: &AccountId) -> AccountId {
 }
 
 /// `Op::CurveBuy` / `Op::CurveSell` body.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(
+    near_sdk::borsh::BorshSerialize,
+    near_sdk::borsh::BorshDeserialize,
+    Serialize,
+    Deserialize,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[borsh(crate = "near_sdk::borsh")]
 #[serde(crate = "near_sdk::serde", deny_unknown_fields)]
 pub struct CurveTrade {
     /// The account the trade is made at: the factory / exchange (exact allowlisted id), or the
@@ -139,16 +156,22 @@ pub struct CurveTrade {
     #[serde(default)]
     pub max_out: Option<U128>,
     pub gas: U64,
-    /// Kelytra only (refused elsewhere): a first trade. Registers this account's exchange balances
-    /// (wNEAR + the launch token) and its storage on the launch token inside the same execute,
-    /// before the deposit (kelytra.rs). Idempotent on chain: a repeat refunds the deposits.
+    /// A first trade; refused (E_BAD_OP) on every other trade:
+    /// - Kelytra (both sides): registers this account's exchange balances (wNEAR + the launch
+    ///   token) and its storage on the launch token inside the same execute, before the deposit
+    ///   (kelytra.rs). Idempotent on chain: a repeat refunds the deposits.
+    /// - a Nira buy paid in NEAR: this account's first buy of the launch, which attaches
+    ///   NIRA_BUY_STORAGE on top of the amount (the curve keeps it, factory.rs). The client sets it
+    ///   when the curve's `get_storage_balance{account_id, launch_id}` is null (NEP-145: the client
+    ///   reads storage, the contract bounds the extra to the compiled constant).
     #[serde(default)]
     pub setup: bool,
 }
 
 /// `Op::CurveClaim` body: housekeeping that pays THIS account (no recipient field exists on any
 /// of these calls). Not a swap; may precede one.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(test, derive(Serialize))]
 #[serde(crate = "near_sdk::serde", deny_unknown_fields)]
 pub struct CurveClaim {
     pub venue: AccountId,
@@ -161,7 +184,8 @@ pub struct CurveClaim {
     pub amount: Option<U128>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Serialize))]
 #[serde(crate = "near_sdk::serde")]
 pub enum ClaimAction {
     /// Nira: `claim_graduated_balance{launch_id}` (internal balance -> the graduated NEP-141).
@@ -264,6 +288,17 @@ impl Settle {
                 | Settle::Kelytra { .. }
         )
     }
+    /// v1.6.1: a sell whose fee may need the fee hop (lib.rs `finish_settle`): every payout but a
+    /// native one, which its own settle measures as NEAR that already arrived.
+    pub fn fee_hop_ok(self) -> bool {
+        !matches!(self, Settle::Out { native: true, .. })
+    }
+    /// v1.7 (C70-35, owner Q9): a sell whose venue pays its NEAR in wNEAR: a RevShare curve sell (`Out { wnear }`,
+    /// wrap.near `ft_transfer` from the pad) and a Kelytra sell (the exchange's `withdraw` of wNEAR). Its settle
+    /// unwraps what the sell credited (unwrap.rs, the sell rule).
+    pub fn pays_wnear_out(self) -> bool {
+        matches!(self, Settle::Out { wnear: true, .. } | Settle::Kelytra { buy: false, .. })
+    }
     pub fn mode(self) -> &'static str {
         match self {
             Settle::NearIn => "near_in",
@@ -288,6 +323,8 @@ pub struct Plan {
     pub counted: u128,
     /// Reserved maximum fee.
     pub fee: u128,
+    /// v1.7 (C70-40): the base `fee` is reserved on (0: no NEAR leg, no fee), a builder's reserve's too.
+    pub fee_base: u128,
     /// Fee base cap for a measured native sell without a reported amount (the min_out bound).
     pub fee_cap: u128,
     /// Native NEAR the calls attach.
@@ -300,6 +337,9 @@ pub struct Plan {
     pub orderable: bool,
     /// Tokens a StorageDeposit op in the same execute may register on.
     pub storage: Vec<AccountId>,
+    /// v1.7 (UNR-E-05): true when this trade delivers its output in wNEAR (`Settle::pays_wnear_out()`
+    /// OR Aidols-family wNEAR-quote sells whose `Settle::Token` resolves the sold token while paying wNEAR).
+    pub pays_wnear: bool,
     /// Gas the op declares and `run` budgets (with GAS_CALLBACK for the settle callback): the
     /// calls' gas, plus, for a trade that continues in callbacks (Kelytra, Nearrr buys), its first
     /// callback's static gas beyond GAS_CALLBACK. A registration the venue plans before the
@@ -315,6 +355,9 @@ pub struct Ctx<'a> {
     pub now_ns: u64,
     /// An order fire: the stored order's min_out (the user's bound; UNR-A-01).
     pub order_min_out: Option<u128>,
+    /// v1.7 (WP5 5e, WP5b): the venue table this planning reads an Aidols `quote` or a `token_rule` from
+    /// (overlay entries; a base entry has neither). No row with either = the compiled rules.
+    pub table: &'a dyn Table,
 }
 
 impl Ctx<'_> {
@@ -326,6 +369,128 @@ impl Ctx<'_> {
     pub fn fee_base(&self, min_out: u128) -> u128 {
         self.order_min_out.map_or(min_out, |o| o.min(min_out))
     }
+    /// v1.7 (WP5 5e): the entry an exact-id venue resolves to, when it carries planning data.
+    pub fn rule(&self, venue: &AccountId) -> Option<Frozen> {
+        self.table.hits(venue).into_iter().find(|h| &h.dex.id == venue).and_then(|h| h.entry)
+    }
+}
+
+/// v1.7 (WP5 5e, plan §3.3 "Callbacks never re-plan from the effective table", §3.4): a venue table
+/// entry as a dispatch resolved it, frozen into its callbacks' arguments: the entry's id (the venue,
+/// or the factory of a label family: Shards, token-held curves), its family, and an overlay entry's
+/// planning data (the Aidols `quote`, the `token_rule`). A callback plans only against the entries
+/// its dispatch froze; a 1.6.0 receipt carries none and reads the base table in STATE (I7).
+#[near(serializers = [borsh, json])]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frozen {
+    pub id: AccountId,
+    pub family: DexKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<AccountId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_rule: Option<crate::platform::model::TokenRule>,
+}
+
+impl Frozen {
+    /// The entry as an allowlist row (what the planning functions resolve venues against).
+    pub fn dex(&self) -> Dex {
+        Dex { id: self.id.clone(), kind: self.family }
+    }
+}
+
+/// The allowlist rows of frozen entries, in their order.
+pub fn allow_of(entries: &[Frozen]) -> Vec<Dex> {
+    entries.iter().map(Frozen::dex).collect()
+}
+
+/// v1.7 (WP5b, docs/contracts/ta-170-wp5b-layout.md §3 "Planning keeps its code"): the venue table planning
+/// resolves against. A venue can match only an exact-family row whose id is the venue, or a label-family row
+/// (Shards, token-held curves: `is_factory_entry`) it is one label under; `hits` lists those rows in table order,
+/// so every planning rule here ("the first row that ...") reads only them. Implemented by a list of rows (`Rows`:
+/// a callback's frozen rows, STATE's base table) and by the dispatch's reader, which reads only the rows a venue
+/// names (`platform::dispatch`).
+pub trait Table {
+    fn hits(&self, venue: &AccountId) -> Vec<Hit>;
+}
+
+/// One row a venue can match.
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub dex: Dex,
+    /// The row's position as a callback carries it (`Settle::NearrrTax.dex`, a Kelytra trade's `dex`): a base row's
+    /// is its index in the base table (STATE's allowlist, I7); an overlay row's callbacks name it by id, so its
+    /// position never indexes a base entry.
+    pub pos: usize,
+    /// The row's planning data (an Aidols `quote`, a `token_rule`), when it has any.
+    pub entry: Option<Frozen>,
+}
+
+/// A table held as a list of rows, in table order, with the rows' planning data.
+pub struct Rows<'a> {
+    pub allow: std::borrow::Cow<'a, [Dex]>,
+    pub rules: std::borrow::Cow<'a, [Frozen]>,
+}
+
+impl Rows<'_> {
+    /// No row: a planning that names no venue.
+    pub const NONE: Rows<'static> =
+        Rows { allow: std::borrow::Cow::Borrowed(&[]), rules: std::borrow::Cow::Borrowed(&[]) };
+}
+
+/// `d` is a row `venue` can match.
+fn hit_of(d: &Dex, venue: &AccountId) -> bool {
+    if is_factory_entry(d.kind) {
+        one_label_under(&d.id, venue)
+    } else {
+        &d.id == venue
+    }
+}
+
+/// The hits of `venue` in a list of rows, with their planning data from `rules`.
+fn hits_in(allow: &[Dex], rules: &[Frozen], venue: &AccountId) -> Vec<Hit> {
+    allow
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| hit_of(d, venue))
+        .map(|(pos, d)| Hit {
+            dex: d.clone(),
+            pos,
+            entry: rules
+                .iter()
+                .find(|r| r.id == d.id)
+                .filter(|r| r.quote.is_some() || r.token_rule.is_some())
+                .cloned(),
+        })
+        .collect()
+}
+
+impl Table for Rows<'_> {
+    fn hits(&self, venue: &AccountId) -> Vec<Hit> {
+        hits_in(&self.allow, &self.rules, venue)
+    }
+}
+
+/// An allowlist with no planning data (STATE's base table, a test's rows).
+impl Table for Vec<Dex> {
+    fn hits(&self, venue: &AccountId) -> Vec<Hit> {
+        hits_in(self, &[], venue)
+    }
+}
+
+/// v1.7 (WP5 5e, plan §3.4 `token_rule`, V-03): `token` trades at an entry. An overlay entry's
+/// rule `{under, exact}` admits a token one label under an `under` id or equal to an `exact` id;
+/// without one, the family's compiled rule (`compiled`) applies, as for a base entry.
+pub fn token_ok(entry: Option<&Frozen>, token: &AccountId, compiled: impl FnOnce() -> bool) -> bool {
+    match entry.and_then(|e| e.token_rule.as_ref()) {
+        Some(r) => r.under.iter().any(|u| one_label_under(u, token)) || r.exact.contains(token),
+        None => compiled(),
+    }
+}
+
+/// v1.7 (WP5 5e, plan §3.4 `quote`, V-05): an Aidols-family entry's one quote token: an overlay
+/// entry's `quote` when it names one, else the pad's compiled quote (wNEAR for `Near`).
+pub fn quote_of(pad: AidolsPad, wrap: &AccountId, entry: Option<&Frozen>) -> AccountId {
+    entry.and_then(|e| e.quote.clone()).unwrap_or_else(|| aidols_quote(pad, wrap))
 }
 
 /// The resolved venue of a trade.
@@ -344,14 +509,35 @@ pub fn one_label_under(factory: &AccountId, token: &AccountId) -> bool {
 
 /// Resolves a venue account against the allowlist: exact id for factory-held curves and
 /// Kelytra, one-label-under-factory for token-held curves. None = not a curve venue.
-pub fn resolve(allow: &[Dex], venue: &AccountId) -> Option<Venue> {
-    allow.iter().find_map(|d| match d.kind {
+pub fn resolve(allow: &dyn Table, venue: &AccountId) -> Option<Venue> {
+    allow.hits(venue).iter().find_map(|h| venue_of(&h.dex, venue))
+}
+
+/// The curve venue one row makes of `venue`, if any.
+fn venue_of(d: &Dex, venue: &AccountId) -> Option<Venue> {
+    match d.kind {
         DexKind::AidolsCurve(p) if &d.id == venue => Some(Venue::Aidols(p)),
         DexKind::FactoryCurve(p) if &d.id == venue => Some(Venue::Factory(p)),
         DexKind::Kelytra if &d.id == venue => Some(Venue::Kelytra),
         DexKind::TokenCurve(p) if one_label_under(&d.id, venue) => Some(Venue::Token(p)),
         _ => None,
-    })
+    }
+}
+
+/// The venue a claim action runs on (`plan_claim`'s arms; no wildcard, so a new action names its venue here).
+fn claim_fits(a: ClaimAction, v: Venue) -> bool {
+    use ClaimAction as A;
+    match a {
+        A::NiraClaimGraduated => v == Venue::Factory(FactoryPad::Nira),
+        A::MemeCookingWithdraw | A::MemeCookingClaim | A::MemeCookingRegister => {
+            v == Venue::Factory(FactoryPad::MemeCooking)
+        }
+        A::DragonpadClaim => v == Venue::Factory(FactoryPad::Dragonpad),
+        A::VistaClaimPending => v == Venue::Factory(FactoryPad::VistaLaunch),
+        A::ChipfiClaim => v == Venue::Token(TokenPad::Chipfi),
+        A::KelytraWithdraw | A::KelytraRegister | A::KelytraDeposit => v == Venue::Kelytra,
+        A::NearmemefunWithdraw => v == Venue::Token(TokenPad::Nearmemefun),
+    }
 }
 
 /// v1.6 hook for `dex_kind`: kinds whose allowlist id is a factory, never a venue itself.
@@ -368,9 +554,11 @@ pub fn orderable_kind(kind: DexKind) -> bool {
 /// v1.6 hook for `place_order`: `d` as an order DEX. Some(true) = a curve venue an order may name
 /// (exact factory/exchange id, or a TokenCurve token); Some(false) = a curve venue that is never
 /// an order DEX (meme.cooking); None = not a curve venue (the pre-1.6 rules apply).
-pub fn order_venue(allow: &[Dex], d: &AccountId) -> Option<bool> {
+pub fn order_venue(allow: &dyn Table, d: &AccountId) -> Option<bool> {
     allow
+        .hits(d)
         .iter()
+        .map(|h| &h.dex)
         .find_map(|x| match x.kind {
             DexKind::AidolsCurve(_) | DexKind::FactoryCurve(_) | DexKind::Kelytra if &x.id == d => {
                 Some(x.kind)
@@ -382,8 +570,8 @@ pub fn order_venue(allow: &[Dex], d: &AccountId) -> Option<bool> {
 }
 
 /// v1.6 hook for the FtTransferCall arm: a `TokenCurve` token as `receiver_id`.
-pub fn token_curve_kind(allow: &[Dex], receiver: &AccountId) -> Option<DexKind> {
-    allow.iter().find_map(|d| match d.kind {
+pub fn token_curve_kind(allow: &dyn Table, receiver: &AccountId) -> Option<DexKind> {
+    allow.hits(receiver).iter().map(|h| &h.dex).find_map(|d| match d.kind {
         DexKind::TokenCurve(_) if one_label_under(&d.id, receiver) => Some(d.kind),
         _ => None,
     })
@@ -449,7 +637,7 @@ pub fn storage_spend(calls: &[Call]) -> u128 {
 }
 
 pub fn storage_call(token: &AccountId, me: &AccountId) -> Call {
-    let args = near_sdk::serde_json::json!({"account_id": me, "registration_only": true}).to_string();
+    let args = format!("{{\"account_id\":\"{me}\",\"registration_only\":true}}");
     fcall(token, "storage_deposit", args, VENUE_STORAGE, GAS_VENUE_STORAGE * TGAS)
 }
 
@@ -460,10 +648,15 @@ pub fn fcall(receiver: &AccountId, method: &'static str, args: String, deposit: 
 /// `token.ft_transfer_call{receiver_id, amount, msg}` (1 yocto). `msg` is built here, never taken
 /// from the caller.
 pub fn ft_call(token: &AccountId, receiver: &AccountId, amount: u128, msg: &str, gas: u64) -> Call {
-    let args = near_sdk::serde_json::json!({
-        "receiver_id": receiver, "amount": amount.to_string(), "msg": msg
-    })
-    .to_string();
+    #[derive(near_sdk::serde::Serialize)]
+    #[serde(crate = "near_sdk::serde")]
+    struct FtCall<'a> {
+        receiver_id: &'a AccountId,
+        amount: U128,
+        msg: &'a str,
+    }
+    let args = near_sdk::serde_json::to_string(&FtCall { receiver_id: receiver, amount: U128(amount), msg })
+        .unwrap_or_else(|_| crate::env::panic_str("E_JSON"));
     fcall(token, "ft_transfer_call", args, 1, gas)
 }
 
@@ -482,8 +675,11 @@ pub fn buy_plan(t: &CurveTrade, c: &Ctx, s: BuyShape) -> Plan {
     let near_in =
         matches!(s.settle, Settle::Wrap | Settle::NearIn | Settle::NearInFull | Settle::NearrrTax { .. });
     let amount = t.amount.0;
-    let (spend, counted, fee) =
-        if near_in { (amount.saturating_add(s.extra), amount, bps(amount, c.fee_bps)) } else { (0, 0, 0) };
+    let (spend, counted, fee, fee_base) = if near_in {
+        (amount.saturating_add(s.extra), amount, bps(amount, c.fee_bps), amount)
+    } else {
+        (0, 0, 0, 0)
+    };
     let spend = spend.saturating_add(storage_spend(&s.calls));
     let native_out = s.calls.iter().map(|x| x.deposit).fold(0u128, |a, d| a.saturating_add(d));
     let gas = s.calls.iter().map(|x| x.gas).sum();
@@ -494,6 +690,7 @@ pub fn buy_plan(t: &CurveTrade, c: &Ctx, s: BuyShape) -> Plan {
         spend,
         counted,
         fee,
+        fee_base,
         fee_cap: 0,
         native_out,
         order_dex: s.order_dex,
@@ -501,6 +698,7 @@ pub fn buy_plan(t: &CurveTrade, c: &Ctx, s: BuyShape) -> Plan {
         swap: Swap { out_is_near: false, min_out: t.min_out.0, out: s.out.to_string() },
         orderable: s.orderable,
         storage: s.storage,
+        pays_wnear: false,
         gas,
     }
 }
@@ -527,6 +725,7 @@ pub fn sell_plan(t: &CurveTrade, c: &Ctx, s: SellShape) -> Plan {
         spend,
         counted: 0,
         fee,
+        fee_base: if out_near { base } else { 0 },
         fee_cap: if out_near { base } else { 0 },
         native_out,
         order_dex: s.order_dex,
@@ -534,13 +733,14 @@ pub fn sell_plan(t: &CurveTrade, c: &Ctx, s: SellShape) -> Plan {
         swap: Swap { out_is_near: out_near, min_out: t.min_out.0, out: out.to_string() },
         orderable: true,
         storage: s.storage,
+        pays_wnear: s.settle.pays_wnear_out(),
         gas,
     }
 }
 
 /// Plans a `CurveBuy` (`buy`) or `CurveSell`. Every check that can fail happens here, before any
 /// promise exists.
-pub fn plan(allow: &[Dex], buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &'static str> {
+pub fn plan(allow: &dyn Table, buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &'static str> {
     if t.amount.0 == 0 || t.min_out.0 == 0 {
         return Err(E_BAD_OP);
     }
@@ -551,8 +751,11 @@ pub fn plan(allow: &[Dex], buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &
     // an explicit wNEAR quote is the same as NEAR
     let t = &CurveTrade { quote: t.quote.clone().filter(|q| q != c.wrap), ..t.clone() };
     let v = resolve(allow, &t.venue).ok_or(E_BAD_DEX)?;
-    // `setup` is Kelytra's first-trade registration; no other pad has one
-    if t.setup && v != Venue::Kelytra {
+    // `setup` is a first trade: Kelytra's registrations, or a Nira NEAR buy's storage part (the
+    // quote is normalised above: wNEAR = NEAR). A Nira sell has none and a quote-token buy's
+    // ft_transfer_call leaves it to the pair; no other pad has one
+    let nira_near_buy = buy && v == Venue::Factory(FactoryPad::Nira) && t.quote.is_none();
+    if t.setup && v != Venue::Kelytra && !nira_near_buy {
         return Err(E_BAD_OP);
     }
     let p = match v {
@@ -562,8 +765,10 @@ pub fn plan(allow: &[Dex], buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &
             // a Nearrr buy's callback re-derives the factory from its allowlist index
             if let Settle::NearrrTax { ref mut dex, .. } = p.settle {
                 let i = allow
+                    .hits(&t.venue)
                     .iter()
-                    .position(|d| d.kind == DexKind::FactoryCurve(FactoryPad::Nearrr) && d.id == t.venue)
+                    .find(|h| h.dex.kind == DexKind::FactoryCurve(FactoryPad::Nearrr) && h.dex.id == t.venue)
+                    .map(|h| h.pos)
                     .ok_or(E_BAD_DEX)?;
                 *dex = u16::try_from(i).map_err(|_| E_BAD_DEX)?;
             }
@@ -571,11 +776,23 @@ pub fn plan(allow: &[Dex], buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &
         }
         Venue::Token(pad) => token::plan(pad, buy, t, c)?,
         Venue::Kelytra => {
-            let dex =
-                allow.iter().position(|d| d.kind == DexKind::Kelytra && d.id == t.venue).ok_or(E_BAD_DEX)?;
+            let dex = allow
+                .hits(&t.venue)
+                .iter()
+                .find(|h| h.dex.kind == DexKind::Kelytra && h.dex.id == t.venue)
+                .map(|h| h.pos)
+                .ok_or(E_BAD_DEX)?;
             kelytra::plan(buy, t, c, u16::try_from(dex).map_err(|_| E_BAD_DEX)?)?
         }
     };
+    // v1.7 (WP5 5e review M1): a sell never sends wNEAR. A sell's input counts as no spend, so
+    // wNEAR sold here would leave outside the trade and daily caps; no compiled rule admits it
+    // (a pad's tokens are one label under it, or its own exact tokens), but an overlay entry's
+    // `token_rule` could (`exact: [wrap.near]`, `under: [near]`). wNEAR leaves through a buy, a
+    // counted FtTransferCall or a withdraw, never a sell. Chain legs and continuations plan here too.
+    if !buy && &p.token_in == c.wrap {
+        return Err(E_MARKET);
+    }
     // shape: [storage_deposit on other receivers]* then the trade call(s), all to ONE receiver;
     // the last call's batch result is the swap result the settle callback reads
     let last = p.calls.last().ok_or(E_BAD_OP)?;
@@ -594,14 +811,15 @@ pub fn plan(allow: &[Dex], buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &
 }
 
 /// Plans a `CurveClaim` (housekeeping; pays this account). Returns the call and its spend.
-pub fn plan_claim(allow: &[Dex], cl: &CurveClaim, c: &Ctx) -> Result<(Call, u128), &'static str> {
+pub fn plan_claim(allow: &dyn Table, cl: &CurveClaim, c: &Ctx) -> Result<(Call, u128), &'static str> {
     if &cl.venue == c.me || cl.token.as_ref() == Some(c.me) || cl.amount.is_some_and(|a| a.0 == 0) {
         return Err(E_BAD_OP);
     }
-    let v = resolve(allow, &cl.venue).ok_or(E_BAD_DEX)?;
+    // WP5b (Q-H): a recovery table holds both claimants of an overlapped venue, older first: the claim takes the first
+    // venue of its action's kind, else the first (refused below, as before)
+    let all: Vec<Venue> = allow.hits(&cl.venue).iter().filter_map(|h| venue_of(&h.dex, &cl.venue)).collect();
+    let v = *all.iter().find(|v| claim_fits(cl.action, **v)).or(all.first()).ok_or(E_BAD_DEX)?;
     let g = GAS_CURVE_CLAIM * TGAS;
-    let j = |v: near_sdk::serde_json::Value| v.to_string();
-    use near_sdk::serde_json::json;
     let no_extra = cl.token.is_none() && cl.amount.is_none();
     let call = match (cl.action, v) {
         (ClaimAction::NiraClaimGraduated, Venue::Factory(FactoryPad::Nira))
@@ -610,7 +828,7 @@ pub fn plan_claim(allow: &[Dex], cl: &CurveClaim, c: &Ctx) -> Result<(Call, u128
             fcall(
                 &cl.venue,
                 "claim_graduated_balance",
-                j(json!({"launch_id": market_str(&cl.market)?})),
+                format!("{{\"launch_id\":{}}}", crate::jstr(market_str(&cl.market)?)),
                 0,
                 g,
             )
@@ -620,7 +838,7 @@ pub fn plan_claim(allow: &[Dex], cl: &CurveClaim, c: &Ctx) -> Result<(Call, u128
             fcall(
                 &cl.venue,
                 "withdraw",
-                j(json!({"meme_id": market_u64(&cl.market)?, "amount": amount.to_string()})),
+                format!("{{\"meme_id\":{},\"amount\":\"{amount}\"}}", market_u64(&cl.market)?),
                 1,
                 g,
             )
@@ -631,7 +849,7 @@ pub fn plan_claim(allow: &[Dex], cl: &CurveClaim, c: &Ctx) -> Result<(Call, u128
         (ClaimAction::MemeCookingClaim, Venue::Factory(FactoryPad::MemeCooking))
             if cl.amount.is_none() && cl.token.as_ref().is_none_or(|t| one_label_under(&cl.venue, t)) =>
         {
-            fcall(&cl.venue, "claim", j(json!({"meme_id": market_u64(&cl.market)?})), 1, g)
+            fcall(&cl.venue, "claim", format!("{{\"meme_id\":{}}}", market_u64(&cl.market)?), 1, g)
         }
         (ClaimAction::MemeCookingRegister, Venue::Factory(FactoryPad::MemeCooking))
             if cl.token.is_none() && cl.market.is_none() =>
@@ -647,20 +865,20 @@ pub fn plan_claim(allow: &[Dex], cl: &CurveClaim, c: &Ctx) -> Result<(Call, u128
                 None => "near".to_string(),
                 Some(_) => {
                     let t = market_token(&cl.market)?;
-                    if !one_label_under(&cl.venue, &t) {
+                    if !token_ok(c.rule(&cl.venue).as_ref(), &t, || one_label_under(&cl.venue, &t)) {
                         return Err(E_MARKET);
                     }
                     format!("nep141:{t}")
                 }
             };
-            fcall(&cl.venue, "claim", j(json!({"asset": asset})), 0, g)
+            fcall(&cl.venue, "claim", format!("{{\"asset\":\"{asset}\"}}"), 0, g)
         }
         (ClaimAction::VistaClaimPending, Venue::Factory(FactoryPad::VistaLaunch)) if no_extra => {
             let t = market_token(&cl.market)?;
-            if !factory::is_vista_token(&t) {
+            if !token_ok(c.rule(&cl.venue).as_ref(), &t, || factory::is_vista_token(&t)) {
                 return Err(E_MARKET);
             }
-            fcall(&cl.venue, "claim_pending", j(json!({"token_id": t})), 1, g)
+            fcall(&cl.venue, "claim_pending", format!("{{\"token_id\":\"{t}\"}}"), 1, g)
         }
         (ClaimAction::ChipfiClaim, Venue::Token(TokenPad::Chipfi)) if no_extra && cl.market.is_none() => {
             fcall(&cl.venue, "claim", "{}".to_string(), 0, g)
@@ -670,11 +888,17 @@ pub fn plan_claim(allow: &[Dex], cl: &CurveClaim, c: &Ctx) -> Result<(Call, u128
             let amount = cl.amount.ok_or(E_BAD_OP)?.0;
             // the exchange refuses less than 65 TGas attached (real wasm, kelytra.rs)
             let wg = kelytra::GAS_WITHDRAW * TGAS;
-            fcall(&cl.venue, "withdraw", j(json!({"token_id": token, "amount": amount.to_string()})), 1, wg)
+            fcall(
+                &cl.venue,
+                "withdraw",
+                format!("{{\"token_id\":\"{token}\",\"amount\":\"{amount}\"}}"),
+                1,
+                wg,
+            )
         }
         (ClaimAction::KelytraRegister, Venue::Kelytra) if cl.market.is_none() && cl.amount.is_none() => {
             let token = cl.token.as_ref().ok_or(E_BAD_OP)?;
-            let args = j(json!({"token_id": token, "account_id": c.me}));
+            let args = format!("{{\"token_id\":\"{token}\",\"account_id\":\"{}\"}}", c.me);
             // register_balance burns ~2.2 TGas (sandbox, real wasm): a small budget keeps a first
             // buy (StorageDeposit + 2 registers + CurveBuy) inside one 300 TGas execute
             let rg = kelytra::GAS_REGISTER * TGAS;
@@ -691,7 +915,7 @@ pub fn plan_claim(allow: &[Dex], cl: &CurveClaim, c: &Ctx) -> Result<(Call, u128
         {
             let amount = cl.amount.ok_or(E_BAD_OP)?.0;
             let wg = token::NEARMEMEFUN_WITHDRAW_TGAS * TGAS;
-            fcall(&cl.venue, "withdraw_near", j(json!({"amount": amount.to_string()})), 1, wg)
+            fcall(&cl.venue, "withdraw_near", format!("{{\"amount\":\"{amount}\"}}"), 1, wg)
         }
         _ => return Err(E_BAD_OP),
     };

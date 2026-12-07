@@ -169,15 +169,19 @@ async fn meme_deposit_withdraw_finalize_claim() -> Result<()> {
     assert_eq!(e.near(e.fees.id()).await?, f0);
     assert_eq!(staked(&m, &t).await?, 0);
 
-    // 2. register (our op, counted as spend) + deposit in one execute: fee exactly bps x amount
+    // 2. register (our op, counted as spend) + deposit in one execute. v1.7 (WP1, X-18 / C70-36, owner
+    // Q17): a presale deposit is withdrawable or refunded if the auction fails, so it carries no fee
+    // (1.6.0 charged bps x amount); its spend still counts
     let mut ops = deposit_ops(4 * NEAR);
     ops.as_array_mut().unwrap().insert(0, register_op());
     let spent0 = e.day_spent(&t).await?;
+    let fd = e.near(e.fees.id()).await?;
     let r = e.exec(&t, ops, "d1", 5 * NEAR).await?;
     let s = VEnv::settled(&r).expect("settled");
     assert_eq!(s["used"], (4 * NEAR).to_string(), "{}", errs(&r));
-    assert_eq!(s["fee"], fee(4 * NEAR).to_string());
-    assert!(e.day_spent(&t).await? >= spent0 + 4 * NEAR + fee(4 * NEAR) + REG);
+    assert_eq!(s["fee"], "0", "no fee on a presale deposit");
+    assert_eq!(e.near(e.fees.id()).await?, fd, "no fee paid on a presale deposit");
+    assert!(e.day_spent(&t).await? >= spent0 + 4 * NEAR + REG);
     let st = 4 * NEAR - 4 * NEAR * DEPOSIT_FEE / 10_000;
     assert_eq!(staked(&m, &t).await?, st, "the pad keeps its 0.5% deposit fee");
 
@@ -300,13 +304,18 @@ async fn meme_never_an_order_and_negatives() -> Result<()> {
             .await?,
         "E_BAD_OP",
     );
-    // raw FtTransferCall Deposit: unknown field, foreign referrer, a non-wNEAR token
+    // raw FtTransferCall Deposit: unknown field, foreign referrer, a non-wNEAR token, and the good
+    // shape. v1.7 (WP1, A-01 / UNR-C-01): no raw transfer reaches a curve venue, from any key: all
+    // four are E_RAW_TRANSFER before any parser (1.6.0's parser refused the first three E_BAD_MSG /
+    // E_REFERRER and took the good one); the typed deposit (meme_deposit_withdraw_finalize_claim)
+    // is the only way in. Nothing is staked, no fee.
     let raw = |token: &str, msg: Value| {
         json!([{"FtTransferCall": {"token": token, "receiver_id": MC, "amount": NEAR.to_string(),
         "msg": msg.to_string(), "gas": G.to_string()}}])
     };
     ok(e.exec(&t, reg(REG), "r0", NEAR).await?)?;
     e.wrap_for(&t, 3 * NEAR).await?;
+    let (f0, w0) = (e.near(e.fees.id()).await?, e.ft(e.wrap.id(), &t.id).await?);
     fails_with(
         &e.exec(
             &t,
@@ -315,7 +324,7 @@ async fn meme_never_an_order_and_negatives() -> Result<()> {
             2 * NEAR,
         )
         .await?,
-        "E_BAD_MSG",
+        "E_RAW_TRANSFER",
     );
     fails_with(
         &e.exec(
@@ -325,18 +334,15 @@ async fn meme_never_an_order_and_negatives() -> Result<()> {
             2 * NEAR,
         )
         .await?,
-        "E_REFERRER",
+        "E_RAW_TRANSFER",
     );
     fails_with(
         &e.exec(&t, raw("usdc.near", json!({"Deposit": {"meme_id": 0}})), "n7", 2 * NEAR).await?,
-        "E_BAD_MSG",
+        "E_RAW_TRANSFER",
     );
-    // the raw Deposit (no referrer) works like the typed op: fee exactly bps x amount
-    let f0 = e.near(e.fees.id()).await?;
     let r = e.exec(&t, raw(e.wrap.id().as_str(), json!({"Deposit": {"meme_id": 0}})), "d1", 2 * NEAR).await?;
-    let s = VEnv::settled(&r).expect("settled");
-    assert_eq!(s["used"], NEAR.to_string(), "{}", errs(&r));
-    assert_eq!(e.near(e.fees.id()).await? - f0, fee(NEAR));
-    assert_eq!(staked(&m, &t).await?, NEAR - NEAR * DEPOSIT_FEE / 10_000);
+    fails_with(&r, "E_RAW_TRANSFER");
+    assert_eq!(staked(&m, &t).await?, 0);
+    assert_eq!((e.near(e.fees.id()).await?, e.ft(e.wrap.id(), &t.id).await?), (f0, w0));
     Ok(())
 }

@@ -63,20 +63,19 @@ async fn failed_swap_charges_no_fee_and_restores_spend() -> anyhow::Result<()> {
     let fails = format!("{:?}", r.receipt_failures());
     // live Rhea v1.9.20 reports swap slippage as "E68: slippage error" (not ERR_MIN_AMOUNT)
     assert!(fails.contains("E68: slippage error"), "{fails}");
-    assert_eq!(env.ft_balance(env.wrap.id(), &u.account).await?, amt, "wNEAR refunded to the account");
+    // v1.7 (WP6, W-01 U1): the refunded wNEAR this execute wrapped is unwrapped in the settle
+    assert_eq!(env.ft_balance(env.wrap.id(), &u.account).await?, 0, "wNEAR refunded and unwrapped (U1)");
+    assert!(r
+        .logs()
+        .iter()
+        .any(|l| l.contains("\"event\":\"refund_unwrapped\"") && l.contains("\"ok\":true")));
     assert_eq!(env.ft_balance(env.meme.id(), &u.account).await?, 0);
     assert_eq!(env.near_balance(env.fees.id()).await?, f0, "no fee on failure");
     assert!(r.logs().iter().any(|l| l.contains("\"event\":\"settled\"")
         && l.contains("\"used\":\"0\"")
         && l.contains("\"fee\":\"0\"")));
     assert_eq!(env.day_spent(&u).await?, STORAGE, "swap spend returned to the window");
-    // the refunded wNEAR can be sold/unwrapped: NearWithdraw back to native NEAR
-    let b0 = env.near_balance(&u.account).await?;
-    ok(env
-        .exec(&u.device, &u.account, json!([{"NearWithdraw": {"amount": amt.to_string()}}]), "unwrap", 0)
-        .await?)?;
-    assert_eq!(env.ft_balance(env.wrap.id(), &u.account).await?, 0);
-    assert!(env.near_balance(&u.account).await? > b0 + amt - NEAR / 100);
+    let _ = amt;
     Ok(())
 }
 
@@ -138,7 +137,7 @@ async fn dcl_and_plach_shapes_refund_on_dex_failure() -> anyhow::Result<()> {
         .await?)?;
     let dcl_msg = json!({"Swap": {"pool_ids": [format!("{}|{}|2000", env.wrap.id(), env.meme.id())], "output_token": env.meme.id(), "min_output_amount": "5", "skip_unwrap_near": true}}).to_string();
     let plach_msg = json!({"operations": [
-        {"SwapSimple": {"dex_id": "x/xyk", "message": "AA==", "asset_in": format!("nep141:{}", env.wrap.id()), "asset_out": format!("nep141:{}", env.meme.id()), "amount": {"Amount": {"ExactIn": "100"}}, "constraint": "5"}},
+        {"SwapSimple": {"dex_id": "slimedragon.near/xyk", "message": "AQAAAA==", "asset_in": format!("nep141:{}", env.wrap.id()), "asset_out": format!("nep141:{}", env.meme.id()), "amount": {"Amount": {"ExactIn": "100"}}, "constraint": "5"}},
         {"Withdraw": {"asset_id": format!("nep141:{}", env.meme.id()), "amount": {"Full": {"at_least": "5"}}, "to": null, "rescue_address": null}}],
         "referrer": env.fees.id()}).to_string();
     for (i, (dex, m)) in [(env.dcl.id(), dcl_msg), (env.plach.id(), plach_msg)].into_iter().enumerate() {
@@ -156,7 +155,7 @@ async fn dcl_and_plach_shapes_refund_on_dex_failure() -> anyhow::Result<()> {
     // Plach-kind DEX. No code there -> batch fails, NEAR refunded, callback: no fee.
     let amt = NEAR / 5;
     let m = json!({"operations": [
-        {"SwapSimple": {"dex_id": "slimedragon.near/xyk", "message": "AA==", "asset_in": "near", "asset_out": format!("nep141:{}", env.meme.id()), "amount": {"Amount": {"ExactIn": amt.to_string()}}, "constraint": "5"}},
+        {"SwapSimple": {"dex_id": "slimedragon.near/xyk", "message": "AQAAAA==", "asset_in": "near", "asset_out": format!("nep141:{}", env.meme.id()), "amount": {"Amount": {"ExactIn": amt.to_string()}}, "constraint": "5"}},
         {"Withdraw": {"asset_id": format!("nep141:{}", env.meme.id()), "amount": {"Full": {"at_least": "5"}}, "to": null, "rescue_address": null}}],
         "referrer": env.fees.id()}).to_string();
     let ops = json!([
@@ -164,7 +163,8 @@ async fn dcl_and_plach_shapes_refund_on_dex_failure() -> anyhow::Result<()> {
         {"PlachDepositNear": {"dex": env.plach.id(), "amount": amt.to_string(), "msg": m, "gas": (240 * TGAS).to_string()}}
     ]);
     let (b0, f0) = (env.near_balance(&u.account).await?, env.near_balance(env.fees.id()).await?);
-    let r = env.exec(&u.device, &u.account, ops.clone(), "plach-buy", amt + fee(amt)).await?;
+    // W24: its run, 282, is past 300 - GAS_OVERHEAD 28 (it fit 281 at 19): the clients' attach
+    let r = env.exec_client(&u.device, &u.account, ops.clone(), "plach-buy", amt + fee(amt)).await?;
     assert!(r.is_success(), "{:?}", r.clone().into_result().err());
     assert!(format!("{:?}", r.receipt_failures()).contains("CodeDoesNotExist"));
     assert!(r.logs().iter().any(|l| l.contains("\"used\":\"0\"")));
@@ -337,5 +337,58 @@ async fn rhea_undelivered_output_rescued_from_user_lostfound() -> anyhow::Result
         .await?,
         "E_BAD_DEX",
     );
+    Ok(())
+}
+
+/// W25 (card queue-contract, layout §11.1 "the landing term per external-call sequence", CTO 26 Nov 17:53Z): a Rhea
+/// 200 buy (the op cap, packages/trade/src/ops.ts:895; the own classic source declares 150, ref-classic.ts:267-272, a
+/// router plan above 200 is sent as 200) with a NearDeposit and 2 StorageDeposits (the output's and wNEAR's):
+/// meme.storage_deposit, wrap.storage_deposit, wrap.near_deposit; wrap.ft_transfer_call(rhea) → on_swap_settled.
+/// Run 2 x 15 + 8 + 205 + 27 = 270, need 298 (`ceiling::exec_tgas`), attach 308: the device's plain attach, gasBudget
+/// (ops.ts:917) + executeMargin 38 (packages/trade/src/fee-hop.ts:40, client.ts:6571 `executeGasOf`). One TGas below the
+/// need is E_GAS with nothing moved; at the attach the buy fills and the MEME arrives.
+#[tokio::test]
+async fn w25_rhea_200_buy_with_near_deposit_and_2_storage_deposits() -> anyhow::Result<()> {
+    let env = Env::new().await?;
+    let u = env.user("w25b", 5 * NEAR, (2 * NEAR, 5 * NEAR)).await?;
+    let (d, acc) = (&u.device, &u.account);
+    let amt = NEAR;
+    let min = env.expected_out(env.wrap.id(), amt, env.meme.id()).await? * 99 / 100;
+    let ops = json!([{"StorageDeposit": {"token": env.meme.id(), "amount": STORAGE.to_string()}},
+        {"StorageDeposit": {"token": env.wrap.id(), "amount": STORAGE.to_string()}},
+        {"NearDeposit": {"amount": amt.to_string()}},
+        {"FtTransferCall": {"token": env.wrap.id(), "receiver_id": env.rhea.id(), "amount": amt.to_string(),
+            "msg": env.rhea_msg(env.wrap.id(), env.meme.id(), amt, min, false), "gas": (200 * TGAS).to_string()}}]);
+    let (need, attach) = (ceiling::exec_tgas(&ops), ceiling::client_tgas(&ops));
+    assert_eq!((need, attach), (296, 306), "need / attach at GAS_OVERHEAD 26");
+    assert!(attach <= 500, "past the 300-500 band: {attach}");
+    let max_in = amt + fee(amt) + 2 * STORAGE;
+    let exp = env.now_ns().await? + 60_000_000_000;
+    let w0 = env.ft_balance(env.wrap.id(), acc).await?;
+    let r = env.exec_tgas(d, acc, ops.clone(), "w25-short", max_in, exp, need - 1).await?;
+    fails_with(&r, "E_GAS");
+    assert_eq!(env.ft_balance(env.wrap.id(), acc).await?, w0, "nothing wrapped below the need");
+    assert_eq!(env.ft_balance(env.meme.id(), acc).await?, 0, "no MEME below the need");
+    let f0 = env.near_balance(env.fees.id()).await?;
+    let r = okr(env.exec_tgas(d, acc, ops, "w25", max_in, exp, attach).await?)?;
+    assert!(env.ft_balance(env.meme.id(), acc).await? >= min, "the MEME arrived");
+    assert_eq!(env.near_balance(env.fees.id()).await? - f0, fee(amt), "fee paid");
+    let wrap_calls: Vec<String> = ceiling::methods_on(&env.worker, &r, acc, env.wrap.id()).await?;
+    for m in ["storage_deposit", "near_deposit", "ft_transfer_call"] {
+        assert!(wrap_calls.iter().any(|c| c == m), "wrap.{m} never ran: {wrap_calls:?}");
+    }
+    let meme_calls: Vec<String> = ceiling::methods_on(&env.worker, &r, acc, env.meme.id()).await?;
+    assert!(
+        meme_calls.iter().any(|c| c == "storage_deposit"),
+        "meme.storage_deposit never ran: {meme_calls:?}"
+    );
+    let own: Vec<String> = ceiling::methods_on(&env.worker, &r, acc, acc).await?;
+    assert!(own.iter().any(|c| c == "on_swap_settled"), "{own:?}");
+    let burnt = r.total_gas_burnt.as_gas() as f64 / 1e12;
+    println!(
+        "CROSSING w25 Rhea 200 buy + NearDeposit + 2 StorageDeposit (device) | need {need} | attached {attach} TGas | \
+         burnt {burnt:.3} TGas in all"
+    );
+    assert!(burnt < attach as f64, "burnt {burnt:.3} of {attach}");
     Ok(())
 }

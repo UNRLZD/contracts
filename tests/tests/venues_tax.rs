@@ -14,6 +14,20 @@ use venues_common::*;
 
 const TOK: &str = "jensen.nearrr-fun.near";
 
+/// venues/tax.rs GAS_TAX_GATE_CB of the TA under test, TGas: ta-chain-gas.json's 1.7.0 GATE_EXTRA_TGAS (pinned to tax.rs
+/// by the TA crate's chain_gas_file.rs) less the tax view 5 and two action fees (WP5b Q-E: 30 - 15 = 15, was 10);
+/// NT_TAX_GATE_CB for another build's wasm (a red run on 35336a92c sets 8).
+fn tax_gate_cb() -> f64 {
+    std::env::var("NT_TAX_GATE_CB").map_or_else(
+        |_| {
+            let f: Value =
+                serde_json::from_str(include_str!("../../ta-chain-gas.json")).expect("ta-chain-gas.json");
+            (f["1.7.0"]["GATE_EXTRA_TGAS"].as_u64().expect("1.7.0 GATE_EXTRA_TGAS") - 5 - 2 * 5) as f64
+        },
+        |v| v.parse().expect("NT_TAX_GATE_CB"),
+    )
+}
+
 async fn install_taxed(e: &VEnv) -> Result<AccountId> {
     use base64::Engine;
     let path = format!("{}/fixtures/venues/{TOK}.state.json", env!("CARGO_MANIFEST_DIR"));
@@ -93,13 +107,15 @@ async fn taxed_output_order_is_gated_on_the_real_tax_view() -> Result<()> {
     let r = t
         .device
         .call(&t.id, "execute_order")
-        .args_json(json!({"order_id": id, "ops": fire(floor)}))
+        .args_json(json!({"order_id": id, "ops": fire(floor), "revision": "0"}))
         .gas(Gas::from_tgas(300))
         .transact()
         .await?;
     assert!(r.is_success(), "{:?}", r.clone().into_result().err());
     let logs = r.logs().join("\n");
     assert!(logs.contains("\"tax_gate_refused\"") && logs.contains("\"tax_bps\":150"), "{logs}");
+    // v1.7 (WP1, X-13): the refusal names its reason
+    assert!(logs.contains("\"reason\":\"tax\""), "{logs}");
     assert!(logs.contains("\"order_reopened\""), "{logs}");
     assert!(!r.receipt_outcomes().iter().any(|o| o.executor_id == *dex.id()), "swap must not be sent");
     assert_eq!(e.ft(e.wrap.id(), &t.id).await?, w0, "nothing moved");
@@ -109,7 +125,7 @@ async fn taxed_output_order_is_gated_on_the_real_tax_view() -> Result<()> {
     let r = t
         .device
         .call(&t.id, "execute_order")
-        .args_json(json!({"order_id": id, "ops": fire(need - 1)}))
+        .args_json(json!({"order_id": id, "ops": fire(need - 1), "revision": "0"}))
         .gas(Gas::from_tgas(300))
         .transact()
         .await?;
@@ -120,7 +136,7 @@ async fn taxed_output_order_is_gated_on_the_real_tax_view() -> Result<()> {
     let r = t
         .device
         .call(&t.id, "execute_order")
-        .args_json(json!({"order_id": id, "ops": fire(need)}))
+        .args_json(json!({"order_id": id, "ops": fire(need), "revision": "0"}))
         .gas(Gas::from_tgas(300))
         .transact()
         .await?;
@@ -134,15 +150,16 @@ async fn taxed_output_order_is_gated_on_the_real_tax_view() -> Result<()> {
     assert!(logs.contains("\"order_reopened\""), "{logs}");
     assert_eq!(e.ft(e.wrap.id(), &t.id).await?, w0, "refunded");
 
-    // C2: a gated fire at the Rhea op maximum (200 TGas) on a 300 TGas prepay still fits (op 200 +
-    // action 5 + settle callback 15 + gate 23 = 243 <= 285): the swap is forwarded
+    // C2: a gated fire at the Rhea op maximum (200 TGas): op 200 + action 5 + settle callback GAS_CALLBACK 22 + 5 + gate
+    // GATE_EXTRA_TGAS 34 (this template's view at 5) = 266, need 294; W24 + W27: the executor attaches 319 (fire_tgas,
+    // gated: the gate at the max view gas, 49), past 300 (layout §11.1): the swap is forwarded
     let at_max = json!([{"FtTransferCall": {"token": e.wrap.id(), "receiver_id": dex.id(), "amount": NEAR.to_string(),
         "msg": rhea_msg(e.wrap.id(), &tok, NEAR, need), "gas": (200 * TGAS).to_string()}}]);
     let r = t
         .device
         .call(&t.id, "execute_order")
-        .args_json(json!({"order_id": id, "ops": at_max}))
-        .gas(Gas::from_tgas(300))
+        .args_json(json!({"order_id": id, "ops": &at_max, "revision": "0"}))
+        .gas(Gas::from_tgas(ceiling::fire_tgas(&at_max, true)))
         .transact()
         .await?;
     assert!(r.is_success(), "{:?}", r.clone().into_result().err());
@@ -154,6 +171,146 @@ async fn taxed_output_order_is_gated_on_the_real_tax_view() -> Result<()> {
     assert!(!r.logs().join("\n").contains("tax_gate_refused"));
     assert!(r.receipt_outcomes().iter().any(|o| o.executor_id == *dex.id()));
     println!("gated fire gas burnt: {:.1} TGas", r.total_gas_burnt.as_gas() as f64 / 1e12);
+    Ok(())
+}
+
+/// C70-40: a tax-gated order fire with a builder: refused by the gate, nothing charged; past the gate the swap is
+/// forwarded and its settle (a refund here, the fake DEX) gets the builder's gas, nothing charged on a refund.
+#[tokio::test]
+async fn c70_40_gated_fire_with_a_builder() -> Result<()> {
+    let e = venv().await?;
+    let tok = install_taxed(&e).await?;
+    let dex = sub(&e.root, "fakedex", NEAR).await?;
+    ok(dex
+        .call(e.wrap.id(), "storage_deposit")
+        .args_json(json!({}))
+        .deposit(NearToken::from_yoctonear(STORAGE))
+        .transact()
+        .await?)?;
+    let t = e
+        .ta("txb", 10 * NEAR, (5 * NEAR, 10 * NEAR), vec![json!({"id": dex.id(), "kind": "RheaClassic"})])
+        .await?;
+    let p = e.approved_builder(&t, "partner", 1_000).await?;
+    e.wrap_for(&t, 2 * NEAR).await?;
+    let floor: u128 = 1_000_000_000_000_000_000_000;
+    let exp = e.worker.view_block().await?.timestamp() + 3_600_000_000_000;
+    let r = t
+        .device
+        .call(&t.id, "place_order")
+        .args_json(json!({"token_in": e.wrap.id(), "token_out": tok, "amount_in": NEAR.to_string(),
+            "min_out": floor.to_string(), "trigger_meta": "", "expires_at_ns": exp.to_string(), "dexes": [dex.id()],
+            "builder": {"b": p.id(), "f": 1_000}}))
+        .gas(Gas::from_tgas(50))
+        .transact()
+        .await?;
+    let id: String = okr(r)?.json()?;
+    let fire = |min_out: u128| {
+        json!([{"FtTransferCall": {"token": e.wrap.id(), "receiver_id": dex.id(), "amount": NEAR.to_string(),
+            "msg": rhea_msg(e.wrap.id(), &tok, NEAR, min_out), "gas": (100 * TGAS).to_string()}}])
+    };
+    let p0 = e.near(p.id()).await?;
+    let r = t
+        .device
+        .call(&t.id, "execute_order")
+        .args_json(json!({"order_id": id, "ops": fire(floor), "revision": "0"}))
+        .gas(Gas::from_tgas(300))
+        .transact()
+        .await?;
+    assert!(r.is_success(), "{:?}", r.clone().into_result().err());
+    assert!(r.logs().join("\n").contains("\"tax_gate_refused\""));
+    let need = (floor * 10_000).div_ceil(9_850);
+    let r = t
+        .device
+        .call(&t.id, "execute_order")
+        .args_json(json!({"order_id": id, "ops": fire(need), "revision": "0"}))
+        .gas(Gas::from_tgas(300))
+        .transact()
+        .await?;
+    assert!(r.is_success(), "{:?}", r.clone().into_result().err());
+    assert!(r.receipt_outcomes().iter().any(|o| o.executor_id == *dex.id()), "past the gate");
+    assert!(
+        r.receipt_failures().iter().all(|o| o.executor_id == *dex.id() || o.executor_id != t.id),
+        "{:?}",
+        r.receipt_failures()
+    );
+    assert!(r.logs().join("\n").contains("\"order_reopened\""));
+    assert_eq!(e.near(p.id()).await?, p0, "a refund charges nothing");
+    settle_gas_row("tax-gated fire, refund (on_swap_settled)", &r, "settled", 11.0, 0);
+    Ok(())
+}
+
+/// Card queue-contract, the gas-fit pass (the 30% rule at the ceiling): the gated fire above with a builder, past
+/// the gate, at 1,024 stored orders (copies of the gated order and its builder record) and 256 seen ids of 64 B.
+/// `GASFIT` rows, each held to the rule: the settle the gate sends (tax.rs:476, `on_swap_settled`, budget
+/// GAS_CALLBACK + GAS_BUILDER) and `on_tax_gate`'s own burn (its budget GAS_TAX_GATE_CB; red at 35336a92c, where
+/// it was 8).
+#[tokio::test]
+async fn gas_fit_gated_settle_at_the_ceiling() -> Result<()> {
+    let e = venv().await?;
+    let tok = install_taxed(&e).await?;
+    let dex = sub(&e.root, "fakedex", NEAR).await?;
+    ok(dex
+        .call(e.wrap.id(), "storage_deposit")
+        .args_json(json!({}))
+        .deposit(NearToken::from_yoctonear(STORAGE))
+        .transact()
+        .await?)?;
+    let t = e
+        .ta("txc", 40 * NEAR, (5 * NEAR, 10 * NEAR), vec![json!({"id": dex.id(), "kind": "RheaClassic"})])
+        .await?;
+    let p = e.approved_builder(&t, "partner", 1_000).await?;
+    e.wrap_for(&t, 2 * NEAR).await?;
+    let floor: u128 = 1_000_000_000_000_000_000_000;
+    let exp = e.worker.view_block().await?.timestamp() + 3_600_000_000_000;
+    let r = t
+        .device
+        .call(&t.id, "place_order")
+        .args_json(json!({"token_in": e.wrap.id(), "token_out": tok, "amount_in": NEAR.to_string(),
+            "min_out": floor.to_string(), "trigger_meta": "x".repeat(256), "expires_at_ns": exp.to_string(),
+            "dexes": [dex.id()], "builder": {"b": p.id(), "f": 1_000}}))
+        .gas(Gas::from_tgas(50))
+        .transact()
+        .await?;
+    let id: String = okr(r)?.json()?;
+    let need = (floor * 10_000).div_ceil(9_850);
+    let ops = json!([{"FtTransferCall": {"token": e.wrap.id(), "receiver_id": dex.id(), "amount": NEAR.to_string(),
+        "msg": rhea_msg(e.wrap.id(), &tok, NEAR, need), "gas": (100 * TGAS).to_string()}}]);
+    // one seen id for seen_full to find STATE's last field by, then the ceiling
+    ok(e.exec(&t, json!([{"NearDeposit": {"amount": "1000"}}]), "warm", NEAR).await?)?;
+    ceiling::orders_full(&e.worker, &t.id, id.parse()?, exp).await?;
+    ceiling::seen_full(&e.worker, &t.id).await?;
+    let r = t
+        .device
+        .call(&t.id, "execute_order")
+        .args_json(json!({"order_id": id, "ops": ops, "revision": "0"}))
+        .gas(Gas::from_tgas(300))
+        .transact()
+        .await?;
+    assert!(r.is_success(), "{:?}", r.clone().into_result().err());
+    assert!(r.receipt_outcomes().iter().any(|o| o.executor_id == *dex.id()), "past the gate");
+    assert!(r.logs().join("\n").contains("\"order_reopened\""));
+    let calls = ceiling::calls_on(&e.worker, &r, &t.id, &t.id).await?;
+    let state = "1,024 orders + 256 seen + 1 approval";
+    let find = |m: &str| {
+        calls.iter().find(|c| c.method == m).unwrap_or_else(|| panic!("no {m} in {calls:?}")).clone()
+    };
+    let s = find("on_swap_settled");
+    let held = ceiling::row(
+        &format!("on_swap_settled (tax-gated fire past the gate, refund, builder), given {:.2}", s.prepaid),
+        state,
+        s.at_2mb(s.settle_transfers()),
+        ceiling::gas_callback() as f64 + 1.0,
+    );
+    assert!(s.at_2mb(0).1 <= s.prepaid);
+    let g = find("on_tax_gate");
+    let gate = ceiling::row(
+        &format!("on_tax_gate (its own burn), given {:.2}", g.prepaid),
+        state,
+        g.at_2mb(0),
+        tax_gate_cb(),
+    );
+    assert!(held, "the gated settle keeps 30% at the ceiling");
+    assert!(gate, "on_tax_gate keeps 30% of GAS_TAX_GATE_CB ({}) at the ceiling", tax_gate_cb());
     Ok(())
 }
 
@@ -220,7 +377,7 @@ async fn r2_06_near_16k_tax_view_fits_the_gate() -> Result<()> {
     let run = |min_out: u128| {
         t.device
             .call(&t.id, "execute_order")
-            .args_json(json!({"order_id": id, "ops": fire(min_out)}))
+            .args_json(json!({"order_id": id, "ops": fire(min_out), "revision": "0"}))
             .gas(Gas::from_tgas(300))
             .transact()
     };
@@ -252,7 +409,7 @@ async fn r2_06_near_16k_tax_view_fits_the_gate() -> Result<()> {
     assert!(!r.receipt_outcomes().iter().any(|o| o.executor_id == *dex.id()), "swap must not be sent");
     let (vg, gg) = (view_gas(&r), gate_gas(&r));
     println!(
-        "view of {near_max} B: view burnt {vg:.2} TGas (GAS_TAX_VIEW 5), on_tax_gate {gg:.2} TGas (static 8)"
+        "view of {near_max} B: view burnt {vg:.2} TGas (GAS_TAX_VIEW 5), on_tax_gate {gg:.2} TGas (static 10)"
     );
     assert!(vg < 5.0 && gg < 8.0);
 
@@ -273,6 +430,8 @@ async fn r2_06_near_16k_tax_view_fits_the_gate() -> Result<()> {
     assert!(r.is_success(), "{:?}", r.clone().into_result().err());
     let logs = r.logs().join("\n");
     assert!(logs.contains("\"tax_gate_refused\"") && logs.contains("\"tax_bps\":null"), "{logs}");
+    // v1.7 (WP1, X-13): an unreadable view, never a tax
+    assert!(logs.contains("\"reason\":\"unreadable\""), "{logs}");
     assert!(!r.receipt_outcomes().iter().any(|o| o.executor_id == *dex.id()), "swap must not be sent");
     println!("over ({over} B): view burnt {:.2} TGas", view_gas(&r));
     Ok(())
@@ -313,7 +472,7 @@ async fn r2_06_untaxed_template_failed_view_reads_0() -> Result<()> {
     let r = t
         .device
         .call(&t.id, "execute_order")
-        .args_json(json!({"order_id": id, "ops": ops}))
+        .args_json(json!({"order_id": id, "ops": ops, "revision": "0"}))
         .gas(Gas::from_tgas(300))
         .transact()
         .await?;

@@ -3,7 +3,7 @@
 //! Deploys global code + factory, creates a trading account, buys ref.fakes.testnet with
 //! wNEAR on Ref testnet (pool 17) via `execute` signed by the device FC key, sells back to
 //! native NEAR, checks fees + caps. Writes tx hashes to contracts/testnet-e2e.json.
-use integration_tests::{caps_json, code_hash, fee, out, NEAR, STORAGE, TGAS};
+use integration_tests::{caps_json, code_hash, fee, out, CREATE_GAS, NEAR, STORAGE, TGAS};
 use near_workspaces::network::Testnet;
 use near_workspaces::result::ExecutionFinalResult;
 use near_workspaces::types::{Gas, KeyType, NearToken, SecretKey};
@@ -151,7 +151,7 @@ async fn testnet_e2e() -> anyhow::Result<()> {
         .call(factory.id(), "create_account")
         .args_json(json!({"device_public_key": device_sk.public_key(), "caps": caps_json(caps)}))
         .deposit(NearToken::from_near(3))
-        .gas(Gas::from_tgas(100))
+        .gas(CREATE_GAS)
         .transact()
         .await?;
     log.rec("factory_create_account", &r);
@@ -333,7 +333,7 @@ async fn testnet_v13_deploy() -> anyhow::Result<()> {
     let dev: Vec<SecretKey> = (0..2).map(|_| SecretKey::from_random(KeyType::ED25519)).collect();
     let r = owner.call(factory.id(), "create_account")
         .args_json(json!({"device_public_keys": dev.iter().map(|k| k.public_key()).collect::<Vec<_>>(), "caps": caps_json((NEAR, 3 * NEAR))}))
-        .deposit(NearToken::from_near(3)).gas(Gas::from_tgas(100)).transact().await?;
+        .deposit(NearToken::from_near(3)).gas(CREATE_GAS).transact().await?;
     log.rec("factory_create_account_2_keys", &r);
     assert!(r.is_success() && r.receipt_failures().is_empty(), "{:?}", r.receipt_failures());
     let account: AccountId = view(&w, factory.id().as_str(), "account_for", json!({"owner": owner.id()}))

@@ -2,8 +2,7 @@
 //! deposit, gas, receiver, settle, spend/fee), negatives, claims, FtTransferCall parsers and the
 //! settlement fee math. Native, no env.
 use super::*;
-use crate::msg::{DexKind, E_BAD_MSG, E_MIN_OUT, E_REFERRER};
-use crate::msg_venues::{self, VCtx};
+use crate::msg::DexKind;
 use crate::policy::bps;
 use crate::venues::factory::{GAS_CB_NEARRR, GAS_NEARRR_BUY, GAS_TAX_VIEW};
 use near_sdk::serde_json::{self, json, Value};
@@ -13,7 +12,8 @@ const NEAR: u128 = 1_000_000_000_000_000_000_000_000;
 const T: u64 = 1_800_000_000_000_000_000;
 const G: u64 = 100 * TGAS;
 const FEE_BPS: u16 = 100;
-const NEARRR_G: u64 = 230 * TGAS;
+/// A Nearrr buy's op gas: exactly what nearrr_buy_plan declares (235 since the Nearrr own terms 18 / 17, CTO 25 Nov 13:38Z)
+const NEARRR_G: u64 = (GAS_TAX_VIEW + GAS_CB_NEARRR - crate::GAS_CALLBACK) * TGAS;
 
 fn a(s: &str) -> AccountId {
     s.parse().unwrap()
@@ -23,9 +23,6 @@ fn me() -> AccountId {
 }
 fn wrap() -> AccountId {
     a("wrap.near")
-}
-fn feer() -> AccountId {
-    a("fees.near")
 }
 
 fn allow() -> Vec<Dex> {
@@ -58,7 +55,7 @@ fn allow() -> Vec<Dex> {
 }
 
 fn ctx<'a>(me: &'a AccountId, wrap: &'a AccountId, order: Option<u128>) -> Ctx<'a> {
-    Ctx { me, wrap, fee_bps: FEE_BPS, now_ns: T, order_min_out: order }
+    Ctx { me, wrap, fee_bps: FEE_BPS, now_ns: T, order_min_out: order, table: &Rows::NONE }
 }
 
 fn tr(venue: &str, market: Option<&str>, quote: Option<&str>, amount: u128, min_out: u128) -> CurveTrade {
@@ -213,27 +210,6 @@ fn jambo_and_neardog_quotes() {
         for bad in [None, Some("wrap.near"), Some(PATATA)] {
             assert_eq!(plan_t(true, &tr(f, Some(tok), bad, 5, 9)).unwrap_err(), E_QUOTE, "{f} {bad:?}");
         }
-        // the parser: buy paid in Q, sell pays Q
-        let (m, w) = (me(), wrap());
-        let (fid, qid, tid) = (a(f), a(q), a(tok));
-        let buy = json!({"token": tok, "min_swap_amount": "9"}).to_string();
-        let vc = VCtx { self_id: &m, wrap: &w, token_in: &qid, receiver: &fid, referrer: &w };
-        assert_eq!(msg_venues::parse(DexKind::AidolsCurve(aidols_pad(f)), &buy, &vc).unwrap().out, tok);
-        let vc = VCtx { self_id: &m, wrap: &w, token_in: &w, receiver: &fid, referrer: &w };
-        assert_eq!(msg_venues::parse(DexKind::AidolsCurve(aidols_pad(f)), &buy, &vc).unwrap_err(), E_BAD_MSG);
-        let sell = json!({"token": null, "min_swap_amount": "9"}).to_string();
-        let vc = VCtx { self_id: &m, wrap: &w, token_in: &tid, receiver: &fid, referrer: &w };
-        let sw = msg_venues::parse(DexKind::AidolsCurve(aidols_pad(f)), &sell, &vc).unwrap();
-        assert_eq!((sw.out.as_str(), sw.out_is_near), (q, false));
-    }
-}
-
-fn aidols_pad(f: &str) -> AidolsPad {
-    match f {
-        "gaypad.j1-racing.near" => AidolsPad::Jambo,
-        "patata-monster.near" => AidolsPad::Patata,
-        "aidols.near" | "gra-fun.near" => AidolsPad::Near,
-        _ => AidolsPad::Neardog,
     }
 }
 
@@ -301,24 +277,6 @@ fn vista_token_rule_both_stages() {
                 E_MARKET,
                 "{venue} {bad}"
             );
-        }
-    }
-    // parsers: a sell of a non-Vista token to either Vista venue is refused
-    let (m, w) = (me(), wrap());
-    for (venue, pad, msg) in [
-        ("launch.vistadev.near", FactoryPad::VistaLaunch, json!({"sell": {"min_out": "7"}})),
-        ("dex.vistadev.near", FactoryPad::VistaDex, json!({"swap_to_near": {"min_out": "7"}})),
-    ] {
-        let r = a(venue);
-        for (tok, ok) in [
-            ("vv-1.launch.vistadev.near", true),
-            ("vista.vistadev.near", true),
-            ("v.dex.vistadev.near", false),
-        ] {
-            let t = a(tok);
-            let vc = VCtx { self_id: &m, wrap: &w, token_in: &t, receiver: &r, referrer: &w };
-            let res = msg_venues::parse(DexKind::FactoryCurve(pad), &msg.to_string(), &vc);
-            assert_eq!(res.is_ok(), ok, "{venue} {tok}");
         }
     }
 }
@@ -516,16 +474,37 @@ fn dragonpad_buy_sell_near_only() {
 #[test]
 fn nira_buy_near_and_q() {
     let f = "curve10.latedata9580.near";
-    let p = plan_t(true, &tr(f, Some("nevar-84da8f65"), None, NEAR, 3)).unwrap();
-    let c = one(&p);
-    assert_eq!((c.receiver.as_str(), c.method, c.deposit), (f, "buy", NEAR + NIRA_BUY_STORAGE));
-    assert_eq!(
-        args(c),
-        json!({"launch_id": "nevar-84da8f65", "min_tokens_out": "3", "deadline_ms": (DL_NS / 1_000_000).to_string()})
-    );
-    assert_eq!(p.settle, Settle::NearInFull);
-    assert_eq!(p.spend, NEAR + NIRA_BUY_STORAGE);
-    assert_eq!(p.swap.out, format!("nevar-84da8f65.{f}"));
+    // the curve keeps 0.02 N of the deposit on the account's FIRST buy of a launch only (later buys
+    // trade the whole deposit): `setup` (the client reads get_storage_balance == null) attaches it,
+    // otherwise the deposit is exactly the amount
+    for (setup, extra) in [(false, 0), (true, NIRA_BUY_STORAGE)] {
+        let p = plan_t(true, &CurveTrade { setup, ..tr(f, Some("nevar-84da8f65"), None, NEAR, 3) }).unwrap();
+        let c = one(&p);
+        assert_eq!((c.receiver.as_str(), c.method, c.deposit), (f, "buy", NEAR + extra), "setup {setup}");
+        assert_eq!(
+            args(c),
+            json!({"launch_id": "nevar-84da8f65", "min_tokens_out": "3", "deadline_ms": (DL_NS / 1_000_000).to_string()})
+        );
+        assert_eq!(p.settle, Settle::NearInFull);
+        assert_eq!((p.spend, p.counted, p.native_out), (NEAR + extra, NEAR, NEAR + extra), "setup {setup}");
+        assert_eq!(p.fee, bps(NEAR, FEE_BPS), "the fee is on the amount, never the storage part");
+        assert_eq!(p.swap.out, format!("nevar-84da8f65.{f}"));
+    }
+    // an explicit wNEAR quote is the NEAR buy
+    let w = CurveTrade { setup: true, ..tr(f, Some("nevar-84da8f65"), Some("wrap.near"), NEAR, 3) };
+    assert_eq!(one(&plan_t(true, &w).unwrap()).deposit, NEAR + NIRA_BUY_STORAGE);
+    // setup elsewhere at Nira: a sell (no storage part) and a quote-token buy (the pair handles it)
+    let s = CurveTrade { setup: true, ..tr(f, Some("nevar-84da8f65"), None, 15, 3) };
+    assert_eq!(plan_t(false, &s).unwrap_err(), E_BAD_OP);
+    let s = CurveTrade { setup: true, ..tr(f, Some("nevar-84da8f65"), Some("usdc.near"), 15, 3) };
+    assert_eq!(plan_t(false, &s).unwrap_err(), E_BAD_OP);
+    assert_eq!(plan_t(true, &s).unwrap_err(), E_BAD_OP);
+    // and at the other pads with a payable buy (Vista's extra is compiled; Nearrr has none)
+    let v =
+        CurveTrade { setup: true, ..tr("launch.vistadev.near", Some("v.launch.vistadev.near"), None, 5, 5) };
+    assert_eq!(plan_t(true, &v).unwrap_err(), E_BAD_OP);
+    let n = CurveTrade { setup: true, ..tr("nearrr-fun.near", Some("x.nearrr-fun.near"), None, 5, 5) };
+    assert_eq!(plan_t(true, &n).unwrap_err(), E_BAD_OP);
     let q = "bnb-0xa9ee28c80f960b889dfbd1902055218cba016f75.omdep.near";
     let p = plan_t(true, &tr(f, Some("si-3bf5e448"), Some(q), 5, 3)).unwrap();
     let c = one(&p);
@@ -572,7 +551,8 @@ fn meme_cooking_deposit_only() {
     assert_eq!(inner(c), json!({"Deposit": {"meme_id": 42}}));
     assert_eq!(p.settle, Settle::Wrap);
     assert!(!p.orderable);
-    assert_eq!((p.spend, p.fee), (NEAR, bps(NEAR, FEE_BPS)));
+    // v1.7 (WP1, X-18 / Q17): a presale deposit carries no fee (the fee comes when the tokens trade)
+    assert_eq!((p.spend, p.fee), (NEAR, 0));
     assert_eq!(plan_t(false, &tr("meme-cooking.near", Some("42"), None, 1, 1)).unwrap_err(), E_BAD_OP);
     for m in ["042", "x", "-1", "18446744073709551616", ""] {
         assert_eq!(plan_t(true, &tr("meme-cooking.near", Some(m), None, 1, 1)).unwrap_err(), E_MARKET, "{m}");
@@ -714,6 +694,30 @@ fn revshare_sell_wnear_payout() {
     assert_eq!(s.settle, Settle::Out { native: false, reported: false, wnear: true });
     assert_eq!(s.settle.mode(), "wnear_out");
     assert_eq!((s.fee, s.fee_cap), (bps(7, FEE_BPS), 7));
+    // v1.7 (C70-35): its proceeds are unwrapped in the settle
+    assert!(s.settle.pays_wnear_out());
+}
+
+/// v1.7 (C70-35, W39): the sells whose venue pays wNEAR are exactly a RevShare-shaped `Out { wnear }` and a Kelytra
+/// sell; every native, Q, token or buy settle unwraps nothing from this rule.
+#[test]
+fn pays_wnear_out_is_the_wnear_paying_sells() {
+    let kel = |buy| Settle::Kelytra { buy, launch: 0, min_out: 1, dex: 0, setup: false };
+    for (s, want) in [
+        (Settle::Out { native: false, reported: false, wnear: true }, true),
+        (kel(false), true),
+        (kel(true), false),
+        (Settle::Out { native: true, reported: false, wnear: false }, false),
+        (Settle::Out { native: true, reported: true, wnear: false }, false),
+        (Settle::Out { native: false, reported: false, wnear: false }, false),
+        (Settle::Wrap, false),
+        (Settle::Token, false),
+        (Settle::NearIn, false),
+        (Settle::NearInFull, false),
+        (Settle::NearrrTax { min_out: 1, dex: 0, label: [0; 48], len: 0 }, false),
+    ] {
+        assert_eq!(s.pays_wnear_out(), want, "{s:?}");
+    }
 }
 
 #[test]
@@ -870,14 +874,17 @@ fn kelytra_setup_first_trade() {
     )
     .unwrap();
     assert_eq!((s.spend, s.native_out), (reg, reg + 1));
-    // under-declared gas; setup on any other pad
+    // under-declared gas; setup on any other pad (but a Nira NEAR buy's storage part, nira_buy_near_and_q)
     assert_eq!(
         plan_t(true, &CurveTrade { setup: true, ..trk(Some("0"), None, NEAR, 3) }).unwrap_err(),
         E_GAS
     );
-    for (buy, t) in all_valid() {
-        if t.venue.as_str() != ex {
-            assert_eq!(plan_t(buy, &CurveTrade { setup: true, ..t }).unwrap_err(), E_BAD_OP);
+    for (buy, t) in all_valid().into_iter().filter(|(_, t)| t.venue.as_str() != ex) {
+        let r = plan_t(buy, &CurveTrade { setup: true, ..t.clone() });
+        if setup_ok(buy, &t) {
+            assert!(r.is_ok(), "{t:?}");
+        } else {
+            assert_eq!(r.unwrap_err(), E_BAD_OP, "{t:?}");
         }
     }
     // JSON: absent = false
@@ -885,12 +892,23 @@ fn kelytra_setup_first_trade() {
     assert!(!serde_json::from_str::<CurveTrade>(j).unwrap().setup);
 }
 
+/// The trades `setup` is signed on: Kelytra's (both sides) and a Nira buy paid in NEAR (no quote
+/// token, or wNEAR); every other trade refuses it (E_BAD_OP).
+fn setup_ok(buy: bool, t: &CurveTrade) -> bool {
+    t.venue.as_str() == "exchange.kelytradevs.near"
+        || (buy
+            && t.venue.as_str() == "curve10.latedata9580.near"
+            && t.quote.as_ref().is_none_or(|q| q.as_str() == "wrap.near"))
+}
+
 fn kelytra_setup_gas() -> u64 {
     (10 + 2 * kelytra::GAS_REGISTER + kelytra::GAS_CB_REGISTERED - crate::GAS_CALLBACK) * TGAS
 }
 
 /// The whole Kelytra chain fits one execute: run's budget (op gas + an action fee per extra
-/// planned call + the op's action + callback) is <= 300 TGas, for a setup buy (the largest).
+/// planned call + the op's action + callback), for a setup buy (the largest), fits a 1.7.0 transaction and its client
+/// attach (the run + GAS_OVERHEAD + 10) stays under 500 TGas (the 300-500 rule, CTO 25 Nov 11:56Z). W24: at
+/// GAS_OVERHEAD 28 its run, 280, no longer fits a 300 attach (272 left; it fit 281 at 19): it needs 308, attach 318.
 #[test]
 fn kelytra_gas_fits_one_execute() {
     let (m, w) = (me(), wrap());
@@ -900,7 +918,9 @@ fn kelytra_gas_fits_one_execute() {
     let extra = (p.calls.len() as u64 - 1) * crate::GAS_PER_ACTION * TGAS;
     let total =
         p.gas + extra + crate::GAS_PER_ACTION * TGAS + (crate::GAS_CALLBACK + crate::GAS_PER_ACTION) * TGAS;
-    assert!(crate::policy::check_gas(1, total, 300 * TGAS).is_ok(), "{}", total / TGAS);
+    let attach = (total + crate::policy::GAS_OVERHEAD).div_ceil(TGAS) + 10;
+    assert!(crate::policy::check_gas(1, total, attach * TGAS).is_ok(), "{}", total / TGAS);
+    assert!(attach <= 500, "a Kelytra setup buy attaches {attach} TGas, past 500");
 }
 
 /// A Kelytra 24/7 order: the planned fire matches the stored order through the same
@@ -1293,268 +1313,6 @@ fn op_json_is_strict() {
     assert!(serde_json::from_str::<CurveClaim>(c).is_err());
 }
 
-// ======================= msg_venues parsers =======================
-
-fn vp(kind: DexKind, msg: &str, token_in: &str, receiver: &str) -> Result<Swap, &'static str> {
-    let (s, w, t, r, f) = (me(), wrap(), a(token_in), a(receiver), feer());
-    msg_venues::parse(kind, msg, &VCtx { self_id: &s, wrap: &w, token_in: &t, receiver: &r, referrer: &f })
-}
-
-const AID: DexKind = DexKind::AidolsCurve(AidolsPad::Near);
-const PAT: DexKind = DexKind::AidolsCurve(AidolsPad::Patata);
-
-#[test]
-fn parse_golden_patata_and_aidols() {
-    // C 6dK2BQtZ / Ec37YMYf
-    let buy = r#"{"token":"poop.patata-monster.near","min_swap_amount":"353707217775461406372678117882"}"#;
-    assert_eq!(
-        vp(PAT, buy, PATATA, "patata-monster.near").unwrap(),
-        Swap {
-            out_is_near: false,
-            min_out: 353707217775461406372678117882,
-            out: "poop.patata-monster.near".into()
-        }
-    );
-    let sell = r#"{"token":null,"min_swap_amount":"4429892785167031353375257560"}"#;
-    assert_eq!(
-        vp(PAT, sell, "poop.patata-monster.near", "patata-monster.near").unwrap(),
-        Swap { out_is_near: false, min_out: 4429892785167031353375257560, out: PATATA.into() }
-    );
-    // aidols sell, C 4VeohxeaqA (no referral)
-    let s = r#"{"token":null,"min_swap_amount":"357375000000000000000000"}"#;
-    let sw = vp(AID, s, "aidol100.aidols.near", "aidols.near").unwrap();
-    assert!(sw.out_is_near);
-    assert_eq!(sw.out, "wrap.near");
-    // wrong quote per pad
-    assert_eq!(vp(PAT, buy, "wrap.near", "patata-monster.near").unwrap_err(), E_BAD_MSG);
-    assert_eq!(
-        vp(AID, r#"{"token":"x.aidols.near","min_swap_amount":"5"}"#, PATATA, "aidols.near").unwrap_err(),
-        E_BAD_MSG
-    );
-}
-
-/// Finding (expected): router-built Aidols msgs carry `referral` (Intear) / `refferal` (gra.fun
-/// UI); the raw FtTransferCall path refuses them (unknown field). CurveBuy never sends them.
-#[test]
-fn parse_refuses_referral_fields() {
-    for m in [
-        r#"{"amount":"1","msg":"x"}"#,
-        r#"{"min_swap_amount":"178167929772640907324936945664","referral":"wallet.intear.near","token":"aidol100.aidols.near"}"#,
-        r#"{"token":null,"min_swap_amount":"1670998309240148404932081","refferal":null}"#,
-        r#"{"min_swap_amount":"25699545620577866299211776","referral":"dex-aggregator.intear.near","token":null}"#,
-    ] {
-        let t = if m.contains("\"token\":null") { "x.aidols.near" } else { "wrap.near" };
-        assert_eq!(vp(AID, m, t, "aidols.near").unwrap_err(), E_BAD_MSG, "{m}");
-    }
-}
-
-#[test]
-fn parse_factory_sells() {
-    let n = DexKind::FactoryCurve(FactoryPad::Nearrr);
-    let s = vp(
-        n,
-        r#"{"sell":{"min_out":"6086459180888255778020234"}}"#,
-        "arcova-m6ez.nearrr-fun.near",
-        "nearrr-fun.near",
-    )
-    .unwrap();
-    assert_eq!(s, Swap { out_is_near: true, min_out: 6086459180888255778020234, out: "wrap.near".into() });
-    let v = DexKind::FactoryCurve(FactoryPad::VistaLaunch);
-    assert!(vp(v, r#"{"sell":{"min_out":"5"}}"#, "x.launch.vistadev.near", "launch.vistadev.near").is_ok());
-    let vd = DexKind::FactoryCurve(FactoryPad::VistaDex);
-    let vm = vista_dex_market();
-    assert!(vp(vd, r#"{"swap_to_near":{"min_out":"5"}}"#, vm, "dex.vistadev.near").is_ok());
-    assert_eq!(vp(vd, r#"{"sell":{"min_out":"5"}}"#, vm, "dex.vistadev.near").unwrap_err(), E_BAD_MSG);
-    let d = DexKind::FactoryCurve(FactoryPad::Dragonpad);
-    let s = vp(
-        d,
-        r#"{"sell":{"min_quote_out":"4631995236987187395929000"}}"#,
-        "ember.dragonpad.near",
-        "dragonpad.near",
-    );
-    assert_eq!(s.unwrap().min_out, 4631995236987187395929000);
-    // token not under the factory
-    assert_eq!(
-        vp(n, r#"{"sell":{"min_out":"5"}}"#, "x.other.near", "nearrr-fun.near").unwrap_err(),
-        E_BAD_MSG
-    );
-    assert_eq!(
-        vp(d, r#"{"sell":{"min_quote_out":"5"}}"#, "a.b.dragonpad.near", "dragonpad.near").unwrap_err(),
-        E_BAD_MSG
-    );
-    // min 0
-    assert_eq!(
-        vp(n, r#"{"sell":{"min_out":"0"}}"#, "x.nearrr-fun.near", "nearrr-fun.near").unwrap_err(),
-        E_MIN_OUT
-    );
-    assert_eq!(
-        vp(d, r#"{"sell":{"min_quote_out":"0"}}"#, "x.dragonpad.near", "dragonpad.near").unwrap_err(),
-        E_MIN_OUT
-    );
-    // dragonpad has no buy by ft_transfer_call
-    assert_eq!(vp(d, r#"{"buy":{"min_out":"5"}}"#, "wrap.near", "dragonpad.near").unwrap_err(), E_BAD_MSG);
-}
-
-#[test]
-fn parse_nira_pair_buy() {
-    let k = DexKind::FactoryCurve(FactoryPad::Nira);
-    let f = "curve10.latedata9580.near";
-    let q = "bnb-0xa9ee28c80f960b889dfbd1902055218cba016f75.omdep.near";
-    let m = r#"{"buy":{"launch_id":"si-3bf5e448","min_tokens_out":"5464472121452","deadline_ms":"1790537328073"}}"#;
-    assert_eq!(
-        vp(k, m, q, f).unwrap(),
-        Swap { out_is_near: false, min_out: 5464472121452, out: format!("si-3bf5e448.{f}") }
-    );
-    for bad in [
-        r#"{"buy":{"launch_id":"si","min_tokens_out":"0","deadline_ms":"1"}}"#,
-        r#"{"buy":{"launch_id":"si","min_tokens_out":"5","deadline_ms":"0"}}"#,
-        r#"{"buy":{"launch_id":"SI","min_tokens_out":"5","deadline_ms":"1"}}"#,
-        r#"{"buy":{"launch_id":"si","min_tokens_out":"5"}}"#,
-        r#"{"buy":{"launch_id":"si","min_tokens_out":"5","deadline_ms":"1","account_id":"evil.near"}}"#,
-        r#"{"buy":{"launch_id":"si","min_tokens_out":"5","deadline_ms":"1"},"receiver_id":"evil.near"}"#,
-    ] {
-        assert!(vp(k, bad, q, f).is_err(), "{bad}");
-    }
-}
-
-#[test]
-fn parse_meme_deposit() {
-    let k = DexKind::FactoryCurve(FactoryPad::MemeCooking);
-    let r = "meme-cooking.near";
-    let s = vp(k, r#"{"Deposit":{"meme_id":42}}"#, "wrap.near", r).unwrap();
-    assert_eq!(s, Swap { out_is_near: false, min_out: 1, out: format!("42.{r}") });
-    assert!(vp(k, r#"{"Deposit":{"meme_id":42,"referrer":"fees.near"}}"#, "wrap.near", r).is_ok());
-    assert_eq!(
-        vp(k, r#"{"Deposit":{"meme_id":42,"referrer":"evil.near"}}"#, "wrap.near", r).unwrap_err(),
-        E_REFERRER
-    );
-    assert_eq!(vp(k, r#"{"Deposit":{"meme_id":42}}"#, "usdc.near", r).unwrap_err(), E_BAD_MSG);
-    assert!(vp(k, r#"{"Deposit":{"meme_id":42,"account_id":"evil.near"}}"#, "wrap.near", r).is_err());
-    assert!(vp(k, r#"{"Withdraw":{"meme_id":42}}"#, "wrap.near", r).is_err());
-}
-
-#[test]
-fn parse_token_curve_buys() {
-    let um = DexKind::TokenCurve(TokenPad::Umbra);
-    let s = vp(
-        um,
-        r#"{"action":"buy","min_out":"9410272399388175458000000"}"#,
-        "usdc.near",
-        "apple.umbrafun.near",
-    )
-    .unwrap();
-    assert_eq!(
-        s,
-        Swap { out_is_near: false, min_out: 9410272399388175458000000, out: "apple.umbrafun.near".into() }
-    );
-    assert_eq!(
-        vp(um, r#"{"action":"sell","min_out":"5"}"#, "usdc.near", "apple.umbrafun.near").unwrap_err(),
-        E_BAD_MSG
-    );
-    assert_eq!(
-        vp(um, r#"{"action":"buy","min_out":"5"}"#, "wrap.near", "apple.umbrafun.near").unwrap_err(),
-        E_BAD_MSG
-    );
-    let rv = DexKind::TokenCurve(TokenPad::RevShare);
-    let m = r#"{"buy":{"min_tokens_out":"8152606193242112988485607","deadline_ns":"1790564564242000000"}}"#;
-    assert_eq!(vp(rv, m, "wrap.near", "l0.revshare-launch.near").unwrap().min_out, 8152606193242112988485607);
-    assert_eq!(vp(rv, m, "usdc.near", "l0.revshare-launch.near").unwrap_err(), E_BAD_MSG);
-    assert!(vp(
-        rv,
-        r#"{"buy":{"min_tokens_out":"5","deadline_ns":"0"}}"#,
-        "wrap.near",
-        "l0.revshare-launch.near"
-    )
-    .is_err());
-    let cf = DexKind::TokenCurve(TokenPad::Chipfi);
-    assert_eq!(
-        vp(cf, r#"{"min_out":"1243075290478074750890319"}"#, "usdc.near", "c3.chipfi.near").unwrap().out,
-        "c3.chipfi.near"
-    );
-    assert_eq!(vp(cf, r#"{"min_out":"5"}"#, "wrap.near", "c3.chipfi.near").unwrap_err(), E_BAD_MSG);
-    assert!(vp(cf, r#"{"min_out":"5","for_account":"evil.near"}"#, "usdc.near", "c3.chipfi.near").is_err());
-    // no FtTransferCall path for the rest (typed ops only)
-    for p in [TokenPad::NearFun, TokenPad::Nearmemefun, TokenPad::Token0, TokenPad::Npad] {
-        assert_eq!(
-            vp(DexKind::TokenCurve(p), r#"{"min_out":"5"}"#, "wrap.near", "x.near").unwrap_err(),
-            E_BAD_MSG
-        );
-    }
-    assert_eq!(
-        vp(DexKind::Kelytra, "deposit", "wrap.near", "exchange.kelytradevs.near").unwrap_err(),
-        E_BAD_MSG
-    );
-    assert_eq!(vp(DexKind::RheaClassic, "{}", "wrap.near", "v2.ref-finance.near").unwrap_err(), E_BAD_MSG);
-}
-
-#[test]
-fn parse_refuses_recipient_keys_everywhere() {
-    let keys = ["receiver_id", "account_id", "for_account", "buy_for", "recipient", "referral", "to"];
-    let cases: [(DexKind, &str, &str, &str); 7] = [
-        (AID, r#"{"token":"x.aidols.near","min_swap_amount":"5"}"#, "wrap.near", "aidols.near"),
-        (AID, r#"{"token":null,"min_swap_amount":"5"}"#, "x.aidols.near", "aidols.near"),
-        (
-            DexKind::FactoryCurve(FactoryPad::Nearrr),
-            r#"{"sell":{"min_out":"5"}}"#,
-            "x.nearrr-fun.near",
-            "nearrr-fun.near",
-        ),
-        (
-            DexKind::FactoryCurve(FactoryPad::Dragonpad),
-            r#"{"sell":{"min_quote_out":"5"}}"#,
-            "x.dragonpad.near",
-            "dragonpad.near",
-        ),
-        (
-            DexKind::TokenCurve(TokenPad::Umbra),
-            r#"{"action":"buy","min_out":"5"}"#,
-            "usdc.near",
-            "x.umbrafun.near",
-        ),
-        (DexKind::TokenCurve(TokenPad::Chipfi), r#"{"min_out":"5"}"#, "usdc.near", "c1.chipfi.near"),
-        (
-            DexKind::FactoryCurve(FactoryPad::MemeCooking),
-            r#"{"Deposit":{"meme_id":1}}"#,
-            "wrap.near",
-            "meme-cooking.near",
-        ),
-    ];
-    for (k, m, t, r) in cases {
-        assert!(vp(k, m, t, r).is_ok(), "{m}");
-        let mut v: Value = serde_json::from_str(m).unwrap();
-        for key in keys {
-            let mut w = v.clone();
-            w.as_object_mut().unwrap().insert(key.into(), json!("user.tt.near"));
-            assert!(vp(k, &w.to_string(), t, r).is_err(), "{key} in {m}");
-            // nested too
-            if let Some((_, inner)) = v.as_object_mut().unwrap().iter_mut().find(|(_, x)| x.is_object()) {
-                let mut i2 = inner.clone();
-                i2.as_object_mut().unwrap().insert(key.into(), json!("user.tt.near"));
-                let mut w2 = serde_json::from_str::<Value>(m).unwrap();
-                let first = w2
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .find(|(_, x)| x.is_object())
-                    .map(|(k, _)| k.clone())
-                    .unwrap();
-                w2[&first] = i2;
-                assert!(vp(k, &w2.to_string(), t, r).is_err(), "nested {key} in {m}");
-            }
-        }
-    }
-    // self as token_in or receiver
-    assert_eq!(
-        vp(AID, r#"{"token":null,"min_swap_amount":"5"}"#, "user.tt.near", "aidols.near").unwrap_err(),
-        E_BAD_MSG
-    );
-    assert_eq!(
-        vp(DexKind::TokenCurve(TokenPad::Chipfi), r#"{"min_out":"5"}"#, "usdc.near", "user.tt.near")
-            .unwrap_err(),
-        E_BAD_MSG
-    );
-}
-
 // ======================= settlement fee math =======================
 
 #[test]
@@ -1611,70 +1369,6 @@ proptest! {
         prop_assert_eq!(c, bps(cap, fb));
         let (_, c) = settle::curve_fee("q_out", amount, fee, fb, delta, cap);
         prop_assert_eq!(c, 0);
-    }
-
-    #[test]
-    fn prop_parse_arbitrary_never_panics(msg in ".{0,200}", k in 0usize..12) {
-        let kinds = [
-            AID, PAT,
-            DexKind::FactoryCurve(FactoryPad::Nearrr), DexKind::FactoryCurve(FactoryPad::VistaLaunch),
-            DexKind::FactoryCurve(FactoryPad::VistaDex), DexKind::FactoryCurve(FactoryPad::Dragonpad),
-            DexKind::FactoryCurve(FactoryPad::Nira), DexKind::FactoryCurve(FactoryPad::MemeCooking),
-            DexKind::TokenCurve(TokenPad::Umbra), DexKind::TokenCurve(TokenPad::RevShare),
-            DexKind::TokenCurve(TokenPad::Chipfi), DexKind::Kelytra,
-        ];
-        if let Ok(s) = vp(kinds[k], &msg, "x.aidols.near", "aidols.near") {
-            prop_assert!(s.min_out > 0);
-        }
-    }
-
-    #[test]
-    fn prop_parse_mutated(
-        which in 0usize..9,
-        min in any::<u128>(),
-        tok_label in "[a-z0-9]{1,8}",
-        extra in proptest::option::of(("[a-z_]{1,12}", "[a-z.]{1,12}")),
-        token_is_null in any::<bool>(),
-    ) {
-        let t = format!("{tok_label}.aidols.near");
-        let (k, mut v, tin, rcv): (DexKind, Value, String, String) = match which {
-            0 => (AID, json!({"token": if token_is_null { Value::Null } else { json!(t) }, "min_swap_amount": min.to_string()}),
-                if token_is_null { t.clone() } else { "wrap.near".into() }, "aidols.near".into()),
-            1 => (DexKind::FactoryCurve(FactoryPad::Nearrr), json!({"sell": {"min_out": min.to_string()}}),
-                format!("{tok_label}.nearrr-fun.near"), "nearrr-fun.near".into()),
-            2 => (DexKind::FactoryCurve(FactoryPad::Dragonpad), json!({"sell": {"min_quote_out": min.to_string()}}),
-                format!("{tok_label}.dragonpad.near"), "dragonpad.near".into()),
-            3 => (DexKind::FactoryCurve(FactoryPad::Nira),
-                json!({"buy": {"launch_id": tok_label, "min_tokens_out": min.to_string(), "deadline_ms": "1"}}),
-                "usdc.near".into(), "curve10.latedata9580.near".into()),
-            4 => (DexKind::TokenCurve(TokenPad::Umbra), json!({"action": "buy", "min_out": min.to_string()}),
-                "usdc.near".into(), format!("{tok_label}.umbrafun.near")),
-            5 => (DexKind::TokenCurve(TokenPad::Chipfi), json!({"min_out": min.to_string()}),
-                "usdc.near".into(), format!("{tok_label}.chipfi.near")),
-            6 => (DexKind::TokenCurve(TokenPad::RevShare), json!({"buy": {"min_tokens_out": min.to_string(), "deadline_ns": "1"}}),
-                "wrap.near".into(), format!("{tok_label}.revshare-launch.near")),
-            7 => (DexKind::FactoryCurve(FactoryPad::VistaLaunch), json!({"sell": {"min_out": min.to_string()}}),
-                format!("{tok_label}.launch.vistadev.near"), "launch.vistadev.near".into()),
-            _ => (PAT, json!({"token": null, "min_swap_amount": min.to_string()}),
-                format!("{tok_label}.patata-monster.near"), "patata-monster.near".into()),
-        };
-        let with_extra = extra.is_some();
-        if let Some((ek, ev)) = extra {
-            v.as_object_mut().unwrap().insert(ek, json!(ev));
-        }
-        let r = vp(k, &v.to_string(), &tin, &rcv);
-        if with_extra {
-            prop_assert!(r.is_err(), "unknown field accepted: {}", v);
-        } else if min == 0 {
-            prop_assert_eq!(r.unwrap_err(), E_MIN_OUT);
-        } else {
-            let s = r.unwrap();
-            prop_assert_eq!(s.min_out, min);
-            let out: AccountId = s.out.parse().unwrap();
-            let rid: AccountId = rcv.parse().unwrap();
-            prop_assert!(one_label_under(&rid, &out) || out == rid || s.out == "wrap.near" || s.out == PATATA,
-                "out {} not under {}", s.out, rcv);
-        }
     }
 
     #[test]
@@ -1784,8 +1478,15 @@ fn plan_invariants(
         prop_assert!(p.swap.min_out > 0 && min_out > 0 && amount > 0);
         let dep: u128 = p.calls.iter().map(|c| c.deposit).sum();
         prop_assert_eq!(dep, p.native_out);
-        let extra = VISTA_BUY_STORAGE.max(NIRA_BUY_STORAGE);
+        // a payable buy attaches its amount plus its pad's compiled extra: Vista launch's, and a Nira
+        // buy's storage part only with `setup` (never here: setup is off in this search); a venue's
+        // registration before the trade is at most VENUE_STORAGE (plan's shape check)
+        let extra = if t.venue.as_str() == "launch.vistadev.near" { VISTA_BUY_STORAGE } else { 0 };
         for c in &p.calls {
+            if c.method == "storage_deposit" {
+                prop_assert!(c.deposit <= VENUE_STORAGE, "registration deposit {}", c.deposit);
+                continue;
+            }
             prop_assert!(
                 c.deposit <= 1 || (buy && c.deposit >= amount && c.deposit - amount <= extra),
                 "deposit {} for amount {}",
@@ -1805,7 +1506,8 @@ fn plan_invariants(
 /// chain. Elsewhere a registration the venue plans before the trade (an Aidols-family
 /// `storage_deposit`, another receiver) is on top (`declared`).
 /// `p.gas` (what `run` budgets, plus GAS_CALLBACK for the settle callback) covers all of it:
-/// calls + first callback == p.gas + GAS_CALLBACK, and the op alone fits one 300 TGas execute.
+/// calls + first callback == p.gas + GAS_CALLBACK, and the op alone fits one execute (1.7.0: the transaction's
+/// MAX_TX_GAS_TGAS; at 300 TGas see `curve_trades_at_the_300_tgas_edge`).
 fn plan_gas_ok(p: &Plan, t: &CurveTrade) -> Result<(), TestCaseError> {
     let calls: u64 = p.calls.iter().map(|c| c.gas).sum();
     let pre = p.gas - declared(p);
@@ -1818,11 +1520,50 @@ fn plan_gas_ok(p: &Plan, t: &CurveTrade) -> Result<(), TestCaseError> {
     );
     // run's budget for this op alone: op gas + an action per extra call + the op's action +
     // the callback and its action
-    let n = p.calls.len() as u64;
-    let total =
-        p.gas + n * crate::GAS_PER_ACTION * TGAS + (crate::GAS_CALLBACK + crate::GAS_PER_ACTION) * TGAS;
-    prop_assert!(crate::policy::check_gas(1, total, 300 * TGAS).is_ok(), "{} TGas", total / TGAS);
+    let total = op_alone(p);
+    prop_assert!(
+        crate::policy::check_gas(1, total, crate::chain::MAX_TX_GAS_TGAS * TGAS).is_ok(),
+        "{} TGas",
+        total / TGAS
+    );
     Ok(())
+}
+
+/// `run`'s budget for a plan's op alone: op gas + an action per extra call + the op's action + the callback and
+/// its action.
+fn op_alone(p: &Plan) -> u64 {
+    let n = p.calls.len() as u64;
+    p.gas + n * crate::GAS_PER_ACTION * TGAS + (crate::GAS_CALLBACK + crate::GAS_PER_ACTION) * TGAS
+}
+
+/// Card queue-contract, gas-fit: every valid curve trade at MAX_CURVE_GAS, its prepaid need at this build's
+/// GAS_CALLBACK (`op_alone` + execute's 15), printed for the clients' lane (X70-38: their 300 TGas cap moves per
+/// TA version) as `EDGE curve <venue> <side> | need | room at 300 | client attach (need - 15 + 25)`; each fits the
+/// transaction's MAX_TX_GAS_TGAS.
+#[test]
+fn curve_trades_at_the_300_tgas_edge() {
+    let mut worst = 0;
+    for (buy, t) in sibling_trades() {
+        for setup in [false, true] {
+            let t = CurveTrade { gas: U64(MAX_CURVE_GAS * TGAS), setup, ..t.clone() };
+            if setup && !setup_ok(buy, &t) {
+                continue;
+            }
+            let Ok(p) = plan_t(buy, &t) else { continue };
+            let n = (op_alone(&p) + crate::policy::GAS_OVERHEAD).div_ceil(TGAS);
+            let side = if buy { "buy" } else { "sell" };
+            println!(
+                "EDGE curve {} {side}{} | need {n} TGas | room at 300 {} | client attach {}",
+                t.venue,
+                if setup { " + setup" } else { "" },
+                300 - n as i64,
+                n - 15 + 25
+            );
+            assert!(n <= crate::chain::MAX_TX_GAS_TGAS, "{}: {n} TGas", t.venue);
+            worst = worst.max(n);
+        }
+    }
+    println!("EDGE curve worst | need {worst} TGas");
 }
 
 /// The part of `p.gas` the op declares: a callback-chain venue (Kelytra, a Nearrr buy) declares
@@ -1838,17 +1579,22 @@ fn declared(p: &Plan) -> u64 {
 
 /// A valid trade (venue, market, side) either plans within the declared gas or is refused up
 /// front: E_GAS only when the declared gas is out of [MIN, MAX] or below what the trade needs
-/// (what it plans at MAX_CURVE_GAS); `setup` off Kelytra is E_BAD_OP once the gas is in range.
+/// (what it plans at MAX_CURVE_GAS); `setup` off Kelytra and a Nira NEAR buy is E_BAD_OP once the
+/// gas is in range. A Nira NEAR buy attaches its amount, plus NIRA_BUY_STORAGE exactly with `setup`.
 fn plan_gas_invariants(buy: bool, t: &CurveTrade) -> Result<(), TestCaseError> {
-    let kel = t.venue.as_str() == "exchange.kelytradevs.near";
     let in_range = (MIN_CURVE_GAS * TGAS..=MAX_CURVE_GAS * TGAS).contains(&t.gas.0);
     match plan_t(buy, t) {
         Ok(p) => {
-            prop_assert!(kel || !t.setup);
+            prop_assert!(setup_ok(buy, t) || !t.setup);
+            if buy && p.settle == Settle::NearInFull && t.venue.as_str() == "curve10.latedata9580.near" {
+                let extra = if t.setup { NIRA_BUY_STORAGE } else { 0 };
+                let want = t.amount.0.saturating_add(extra);
+                prop_assert_eq!((one(&p).deposit, p.spend, p.counted), (want, want, t.amount.0));
+            }
             plan_gas_ok(&p, t)?;
         }
         Err(e) if !in_range => prop_assert_eq!(e, E_GAS),
-        Err(e) if t.setup && !kel => prop_assert_eq!(e, E_BAD_OP),
+        Err(e) if t.setup && !setup_ok(buy, t) => prop_assert_eq!(e, E_BAD_OP),
         Err(e) => {
             prop_assert_eq!(e, E_GAS);
             let need = plan_t(buy, &CurveTrade { gas: U64(MAX_CURVE_GAS * TGAS), ..t.clone() })
@@ -1861,11 +1607,11 @@ fn plan_gas_invariants(buy: bool, t: &CurveTrade) -> Result<(), TestCaseError> {
 }
 
 /// Pinned regression (proptest input): Kelytra sell, launch "0", amount 1, min_out 1, declared
-/// gas 165 TGas = exactly the round trip (deposit 40 + on_kelytra_deposited's chain 135, minus
-/// the GAS_CALLBACK run budgets separately).
+/// gas KEL_SELL_TGAS 181 = exactly the round trip (deposit 40 + on_kelytra_deposited's chain 163, minus
+/// the GAS_CALLBACK 22 run budgets separately; 173 at W12's own terms 9, 147 - 14 at GAS_CALLBACK 14, 165 before W12).
 #[test]
-fn prop_plan_invariants_pinned_kelytra_sell_165_tgas() {
-    plan_invariants(13, Some("0".into()), 0, 1, 1, None, 165 * TGAS, false).unwrap();
+fn prop_plan_invariants_pinned_kelytra_sell_at_its_floor() {
+    plan_invariants(13, Some("0".into()), 0, 1, 1, None, crate::tests::KEL_SELL_TGAS * TGAS, false).unwrap();
     // its siblings at the boundary: a buy (+ near_deposit 10) and both setup trades
     for (buy, setup) in [(false, false), (true, false), (false, true), (true, true)] {
         let t = CurveTrade { setup, gas: U64(MAX_CURVE_GAS * TGAS), ..trk(Some("0"), None, 1, 1) };

@@ -122,6 +122,8 @@ async fn dcl_multihop_gas() -> anyhow::Result<()> {
     for t in [&meme, &t2, &t3] {
         mint(&env, t, lp.id(), 1_000 * NEAR).await?;
     }
+    // DCL 2.4.x: register each LP token once (a second register_tokens for the same token panics E014)
+    dcl_register_tokens(&lp, &dcl, &[env.wrap.id(), &meme, &t2, &t3]).await?;
     let p1 = pool(&env, &lp, env.wrap.id(), &meme).await?;
     let p2 = pool(&env, &lp, &meme, &t2).await?;
     let p3 = pool(&env, &lp, &t2, &t3).await?;

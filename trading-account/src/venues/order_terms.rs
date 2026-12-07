@@ -5,10 +5,8 @@
 //! `max_out` (read from the same args as `via`, so the Rust signature and `Order` borsh are
 //! unchanged), under its own raw key `om` + id. A fire's CurveBuy (or a Chain's curve leg 1) must
 //! carry exactly the stored value; an order stored without one can't fire a `max_out` at all.
-use crate::{TradingAccount, TradingAccountExt};
 use near_sdk::json_types::{U128, U64};
-use near_sdk::serde::Deserialize;
-use near_sdk::{env, near, serde_json};
+use near_sdk::{env, serde_json};
 
 const K_MAX_OUT: &[u8] = b"om";
 
@@ -17,15 +15,11 @@ fn key(id: u64) -> Vec<u8> {
 }
 
 /// The optional `max_out` of `place_order`'s JSON args (absent / null = none).
-pub fn max_out_from_input() -> Option<U128> {
-    #[derive(Deserialize)]
-    #[serde(crate = "near_sdk::serde")]
-    struct A {
-        #[serde(default)]
-        max_out: Option<U128>,
+pub fn parse_max_out(b: &[u8]) -> Option<U128> {
+    if b == b"null" {
+        return None;
     }
-    let input = env::input().filter(|i| !i.is_empty())?;
-    serde_json::from_slice::<A>(&input).unwrap_or_else(|_| env::panic_str("E_BAD_ORDER")).max_out
+    Some(serde_json::from_slice::<U128>(b).unwrap_or_else(|_| env::panic_str("E_BAD_ORDER")))
 }
 
 pub fn save(id: u64, v: U128) {
@@ -49,8 +43,7 @@ pub fn check(id: u64, max_out: Option<U128>) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[near]
-impl TradingAccount {
+crate::near_json! {
     /// AUDIT-T0: the `max_out` stored with an order (a token0 buy's exact-out size), if any.
     pub fn get_order_max_out(&self, order_id: U64) -> Option<U128> {
         load(order_id.0)

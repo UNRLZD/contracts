@@ -236,7 +236,7 @@ fn v160_every_standard_runs_rotate_salt() {
 // ============================================================ negative matrix (spec §12.3 + A1)
 
 /// Replay, cross-TA, testnet, intents-bound, expiry, TTL cap, wrong salt, nonce deadline, other
-/// key, other signer_id, signatures off, a named owner, E_NONCES_FULL, and nonce reuse after
+/// key, other signer_id, signatures off, a named owner, and nonce reuse after
 /// pruning: for every owner kind through every standard it signs with.
 #[test]
 fn v160_negative_matrix() {
@@ -355,10 +355,14 @@ fn v160_wrong_owner_kind() {
     let salt = salt_of(&c);
     let k = sign_with(&k1, Standard::Erc191, TA, &r1.owner_id(), salt, ops, now, now + 60 * NS_PER_SEC, 3);
     assert_eq!(run_signed(&mut c, TA, k, now), "E_OWNER_KIND");
-    // a named owner never takes signatures
+    // a named owner takes no signature by default (signatures off), and with them on (v1.7, WP4,
+    // X-04) none but its auth keys': it has no implied key (1.6.0: E_OWNER_KIND at step 1)
     let mut n = ta_at(TA, "alice.near", None, now);
     let salt = salt_of(&n);
     let x = sign_with(&ed, Standard::RawEd25519, TA, "alice.near", salt, ops, now, now + 60 * NS_PER_SEC, 4);
+    assert_eq!(run_signed(&mut n, TA, x.clone(), now), "E_SIGNED_DISABLED");
+    at(TA, "alice.near", 1, now);
+    n.owner_set_signed_enabled(true);
     assert_eq!(run_signed(&mut n, TA, x, now), "E_OWNER_KIND");
 }
 
@@ -379,11 +383,14 @@ fn v160_ops_bounds_and_nonce_store_full() {
         (r#"[{"op":"rotate_salt","x":1}]"#.to_string(), "E_PAYLOAD"),
         (r#"[{"op":"launch_rocket"}]"#.to_string(), "E_PAYLOAD"),
         (r#"[{"op":"withdraw_home","token":null,"amount":5}]"#.to_string(), "E_PAYLOAD"),
+        // queue-contract Q9 (automation-gas.md R1): the account never funds a gas key; the op no longer decodes
+        (r#"[{"op":"fund_automation_gas","amount":"7"}]"#.to_string(), "E_PAYLOAD"),
     ] {
         let mp = sign(&s, Standard::RawEd25519, TA, &c, &ops, now);
         assert_eq!(run_signed(&mut c, TA, mp, now), want, "{ops}");
     }
-    // 32 live nonces, then E_NONCES_FULL; each call rotates the salt, so read it every time
+    // 32 live nonces, then a 33rd (1.7.0, C70-16 M5: it evicts, never E_NONCES_FULL); each call
+    // rotates the salt, so read it every time
     for i in 0..oa::MAX_OWNER_NONCES {
         let mp = sign_with(
             &s,
@@ -409,7 +416,22 @@ fn v160_ops_bounds_and_nonce_store_full() {
         now + 600 * NS_PER_SEC,
         200,
     );
-    assert_eq!(run_signed(&mut c, TA, mp.clone(), now + 40), "E_NONCES_FULL");
+    assert_eq!(run_signed(&mut c, TA, mp.clone(), now + 40), "ok");
+    assert_eq!(c.get_owner_auth().nonces_live, 32);
+    // all 33 share one nonce deadline: the evicted one raised the floor to it, so a 34th with that
+    // same deadline is refused as the evicted one would be (a later deadline runs)
+    let mp = sign_with(
+        &s,
+        Standard::RawEd25519,
+        TA,
+        &s.owner_id(),
+        salt_of(&c),
+        &format!("[{rs}]"),
+        now,
+        now + 600 * NS_PER_SEC,
+        202,
+    );
+    assert_eq!(run_signed(&mut c, TA, mp, now + 41), "E_NONCE_DEADLINE");
     // entries expire with their nonce deadline: pruned, room again
     let later = now + 600 * NS_PER_SEC + 1_000_000;
     let mp = sign_with(
@@ -442,19 +464,25 @@ fn door_pairs() -> Vec<(String, Box<dyn Fn(&mut TradingAccount)>)> {
     let d2 = dev.clone();
     let d3 = dev.clone();
     let d4 = dev.clone();
+    let d5 = dev.clone();
+    let dev2: PublicKey = "ed25519:reYaWhvwu8Jzo3WUM3zhn6VrhuMEF4eADL17qtRVifc".parse().unwrap();
     let caps_j = r#"{"max_trade_yocto":"3","daily_cap_yocto":"4"}"#;
     let ock = pk_str(&test_sk());
     let ock2 = ock.clone();
     vec![
         (json!({"op":"add_key","public_key":String::from(&dev)}).to_string(), Box::new(move |c: &mut TradingAccount| c.owner_add_key(d.clone(), KeyKind::FunctionCall))),
         (json!({"op":"remove_key","public_key":String::from(&dev)}).to_string(), Box::new(move |c: &mut TradingAccount| c.owner_remove_key(d2.clone()))),
+        // v1.7 (WP6s, C70-87)
+        (json!({"op":"switch_keys","add":[String::from(&dev2)],"remove":[String::from(&dev)]}).to_string(), Box::new(move |c: &mut TradingAccount| c.owner_switch_keys(vec![dev2.clone()], vec![d5.clone()]))),
         (r#"{"op":"withdraw","token":null,"amount":"1000","to":"bob.near"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_withdraw(None, U128(1000), a("bob.near")))),
         (r#"{"op":"withdraw","token":"wrap.near","amount":"1000","to":"bob.near"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_withdraw(Some(a("wrap.near")), U128(1000), a("bob.near")))),
         (r#"{"op":"withdraw","token":"meme.near","amount":"7","to":"bob.near"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_withdraw(Some(a("meme.near")), U128(7), a("bob.near")))),
         (r#"{"op":"withdraw_all","to":"bob.near","tokens":["meme.near"]}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_withdraw_all(a("bob.near"), vec![a("meme.near")]))),
         (format!(r#"{{"op":"set_caps","caps":{caps_j}}}"#), Box::new(|c: &mut TradingAccount| c.owner_set_caps(caps(3, 4)))),
-        (json!({"op":"set_automation_key","public_key":String::from(&dev),"allowance":NEAR.to_string()}).to_string(), Box::new(move |c: &mut TradingAccount| c.owner_set_automation_key(d3.clone(), U128(NEAR)))),
+        (json!({"op":"set_automation_key","public_key":String::from(&dev),"allowance":NEAR.to_string()}).to_string(), Box::new(move |c: &mut TradingAccount| c.owner_set_automation_key(d3.clone(), U128(NEAR), None, None))),
         (r#"{"op":"revoke_automation"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_revoke_automation())),
+        (r#"{"op":"pause_automation"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_pause_automation())),
+        (r#"{"op":"resume_automation"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_resume_automation())),
         (json!({"op":"clear_relayer_key","public_key":String::from(&dev)}).to_string(), Box::new(move |c: &mut TradingAccount| c.owner_clear_relayer_key(d4.clone()))),
         (r#"{"op":"set_relayer_allowance","weekly_yocto":"5"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_set_relayer_allowance(U128(5)))),
         (r#"{"op":"reclaim_dex_storage","dex":"dclv2.ref-labs.near"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_reclaim_dex_storage(a("dclv2.ref-labs.near")))),
@@ -463,7 +491,7 @@ fn door_pairs() -> Vec<(String, Box<dyn Fn(&mut TradingAccount)>)> {
         (r#"{"op":"remove_withdraw_destination","dest_id":0}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_remove_withdraw_destination(0))),
         (json!({"op":"set_oneclick_config","keys":[ock],"max_slippage_bps":100}).to_string(), Box::new(move |c: &mut TradingAccount| c.owner_set_oneclick_config(vec![ock2.clone()], 100, None, None))),
         (r#"{"op":"set_withdraw_cap","daily_cap_usd":"9"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_set_withdraw_cap(None, Some(U128(9))))),
-        (r#"{"op":"withdraw_from_intents","token":"wrap.near","amount":"3"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_withdraw_from_intents(a("wrap.near"), U128(3)))),
+        (r#"{"op":"withdraw_from_intents","token":"wrap.near","amount":"3"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_withdraw_from_intents(a("wrap.near"), U128(3), None))),
         (json!({"op":"withdraw_via_intents","token":"wrap.near","amount":"3","deposit_address":"ab".repeat(32)}).to_string(), Box::new(|c: &mut TradingAccount| c.owner_withdraw_via_intents(a("wrap.near"), U128(3), "ab".repeat(32)))),
         (r#"{"op":"withdraw_home","token":null,"amount":"1000"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_withdraw_home(None, U128(1000)))),
         (r#"{"op":"withdraw_home","token":"meme.near","amount":"9"}"#.into(), Box::new(|c: &mut TradingAccount| c.owner_withdraw_home(Some(a("meme.near")), U128(9)))),
@@ -590,10 +618,11 @@ fn v160_migrate_writes_owner_auth_once() {
     at(TA, TA, 0, T0 + 1);
     let m2 = TradingAccount::migrate();
     assert_eq!(auth_of(&m2), before);
-    // a named owner cannot turn signatures on
+    // v1.7 (WP4, X-04): a named owner can turn signatures on (for its auth keys; 1.6.0: E_OWNER_KIND)
     let mut n = ta_at(TA, "alice.near", None, T0);
     at(TA, "alice.near", 1, T0);
-    assert_eq!(outcome(|| n.owner_set_signed_enabled(true)), "E_OWNER_KIND");
+    assert_eq!(outcome(|| n.owner_set_signed_enabled(true)), "ok");
+    assert!(n.get_owner_auth().signed_enabled);
 }
 
 // ============================================================ auth keys
@@ -711,7 +740,7 @@ fn v160_summary_names_keys() {
         chk.ops,
         vec![
             format!("add_key {dev} device"),
-            format!("set_automation_key {dev} automation"),
+            format!("set_automation_key {dev} automation allowance {NEAR}"),
             format!("add_auth_key {pk} auth"),
             // ext audit F2: an outflow names its amount, token and destination
             "withdraw 1 near to bob.near".to_string()
@@ -1001,14 +1030,17 @@ fn v160_signed_upgrade_only_to_factory_approved_code() {
         assert!(get_created_receipts().is_empty());
         assert!(get_logs()[0].contains(&format!("\"reason\":\"{why}\"")), "{:?}", get_logs());
     }
-    // the predecessor owner_upgrade is unchanged (direct, no factory check)
+    // the predecessor owner_upgrade: direct, no factory check; v1.7 (A-15) the checked batch with
+    // the old-code guard that records `ch`
     let mut n = ta_at(TA, "alice.near", None, T0);
     at(TA, "alice.near", 1, T0);
     n.owner_upgrade(HASH.parse().unwrap());
     let rs = get_created_receipts();
     assert_eq!(rs.len(), 1);
     assert!(matches!(rs[0].actions[0], MockAction::UseGlobalContract { .. }));
-    assert_eq!(rs[0].actions.len(), 2);
+    assert_eq!(rs[0].actions.len(), 3);
+    assert!(matches!(&rs[0].actions[2], MockAction::FunctionCallWeight { method_name, .. }
+        if method_name == b"on_code_installed"));
 }
 
 /// HOME_DEST only for signed-path owners (intents_home): every NEAR-wallet id shape is refused,
@@ -1065,7 +1097,7 @@ fn report_native(c: &mut TradingAccount) -> u128 {
         Default::default(),
         vec![],
     );
-    c.on_withdraw_all_report(a("bob.near"), vec![], None);
+    c.on_withdraw_all_report(a("bob.near"), vec![], None, None);
     let rs = get_created_receipts();
     match rs.first().map(|r| &r.actions[0]) {
         Some(MockAction::Transfer { deposit, .. }) => deposit.as_yoctonear(),
@@ -1083,12 +1115,15 @@ fn v160_owner_withdraws_keep_route_escrow() {
     assert_eq!(report_native(&mut c), LIQUID, "no escrow: 1.5 sweep");
     let esc = 3 * NEAR;
     crate::chain::escrow_add(esc);
-    assert_eq!(report_native(&mut c), LIQUID - esc);
+    assert_eq!(report_native(&mut c), LIQUID - esc - RESERVE);
     // (the 1 yocto attached is liquid too)
     at(TA, "alice.near", 1, T0 + 1);
-    assert_eq!(outcome(|| c.owner_withdraw(None, U128(LIQUID - esc + 2), a("bob.near"))), "E_HELD_BALANCE");
+    assert_eq!(
+        outcome(|| c.owner_withdraw(None, U128(LIQUID - esc - RESERVE + 2), a("bob.near"))),
+        "E_HELD_BALANCE"
+    );
     at(TA, "alice.near", 1, T0 + 1);
-    assert_eq!(outcome(|| c.owner_withdraw(None, U128(LIQUID - esc + 1), a("bob.near"))), "ok");
+    assert_eq!(outcome(|| c.owner_withdraw(None, U128(LIQUID - esc - RESERVE + 1), a("bob.near"))), "ok");
     at(TA, TA, 0, T0 + 2);
     assert_eq!(outcome(|| c.withdraw_to_owner(None, U128(LIQUID - esc - RESERVE + 1))), "E_RESERVE");
     at(TA, TA, 0, T0 + 2);
@@ -1249,9 +1284,8 @@ fn apply(c: &mut TradingAccount, now: u64, r: PromiseResult) -> String {
     if first != "ok" {
         return first;
     }
-    let h = c.get_auto_upgrade().pending.map(|p| p.code_hash).unwrap_or_default();
     cb_ctx(now, r);
-    c.on_auto_apply_checked(h.parse().unwrap());
+    c.on_auto_apply_checked(None);
     "ok".into()
 }
 
@@ -1264,14 +1298,15 @@ fn upgraded_to(h: &str) -> bool {
         && fc(&rs[0], 2) == ("on_code_installed".into(), json!({"code_hash": h}), 0, GAS_CODE_INSTALLED)
 }
 
-use crate::upgrade::{RescueAsset, AUTO_UPGRADE_DELAY_NS, GAS_CODE_INSTALLED};
+use crate::upgrade::{RescueAsset, GAS_CODE_INSTALLED};
 
 #[test]
 fn f01_auto_upgrade_off_by_default_and_permissionless_calls_refused() {
     let mut c = ta_at(TA, "alice.near", None, T0);
     let v = c.get_auto_upgrade();
     assert!(!v.enabled && v.pending.is_none() && v.installed.is_none());
-    assert_eq!(v.delay_ns.0, 72 * 3_600 * NS_PER_SEC);
+    // v1.7 (WP4): no wait (1.6.0: 72 h)
+    assert_eq!(v.delay_ns.0, 0);
     at(TA, "anyone.near", 0, T0);
     assert_eq!(outcome(|| c.schedule_auto_upgrade()), "E_AUTO_OFF");
     assert_eq!(outcome(|| c.apply_auto_upgrade()), "E_AUTO_OFF");
@@ -1282,67 +1317,81 @@ fn f01_auto_upgrade_off_by_default_and_permissionless_calls_refused() {
     assert_eq!(outcome(|| c.owner_set_auto_upgrade(true)), "E_ONE_YOCTO");
 }
 
+/// v1.7 (WP4; the owner's call of 2026-10-08: the DAO multisig is the upgrade authority, nothing
+/// waits): an approved hash installs at once, once; 1.6.0 waited 72 h from first seen.
 #[test]
-fn f01_schedule_wait_apply_once() {
+fn f01_schedule_and_apply_at_once() {
     let mut c = ta_at(TA, "alice.near", None, T0);
     auto_on(&mut c, "alice.near", T0);
     schedule(&mut c, T0 + 1, approved(&[H1]));
     let p = c.get_auto_upgrade().pending.unwrap();
-    assert_eq!((p.code_hash.as_str(), p.eta_ns.0), (H1, T0 + 1 + AUTO_UPGRADE_DELAY_NS));
+    assert_eq!((p.code_hash.as_str(), p.eta_ns.0), (H1, T0 + 1), "no wait");
     assert!(get_logs().iter().any(|l| l.contains("auto_upgrade_scheduled")));
-    // a re-schedule of the same approved hash keeps the eta (no pushing it back)
-    schedule(&mut c, T0 + 100, approved(&[H1]));
-    assert_eq!(c.get_auto_upgrade().pending.unwrap().eta_ns, p.eta_ns);
-    // early
-    assert_eq!(apply(&mut c, p.eta_ns.0 - 1, approved(&[H1])), "E_AUTO_EARLY");
-    // due, still approved: one guarded batch, migrate with all leftover gas
-    assert_eq!(apply(&mut c, p.eta_ns.0, approved(&[H1])), "ok");
+    // applied in the same block it was scheduled: one guarded batch, migrate with all leftover gas
+    assert_eq!(apply(&mut c, T0 + 1, approved(&[H1])), "ok");
     assert!(upgraded_to(H1), "{:?}", get_created_receipts());
     // R2-01: pending stays until the new code confirms the install
     assert!(c.get_auto_upgrade().pending.is_some());
     // double apply while the batch is in flight: refused (the call and a late callback)
-    cb_ctx(p.eta_ns.0, approved(&[H1]));
-    c.on_auto_apply_checked(H1.parse().unwrap());
+    cb_ctx(T0 + 1, approved(&[H1]));
+    c.on_auto_apply_checked(None);
     assert!(get_created_receipts().is_empty());
     assert!(get_logs()[0].contains("\"reason\":\"applying\""), "{:?}", get_logs());
-    at(TA, "anyone.near", 0, p.eta_ns.0 + 1);
+    at(TA, "anyone.near", 0, T0 + 2);
     assert_eq!(outcome(|| c.apply_auto_upgrade()), "E_AUTO_APPLYING");
     // the new code records what it installed and clears the pending entry
-    cb_ctx(p.eta_ns.0 + 2, PromiseResult::Successful(vec![]));
-    c.on_code_installed(H1.parse().unwrap());
+    cb_ctx(T0 + 3, PromiseResult::Successful(vec![]));
+    TradingAccount::on_code_installed(H1.parse().unwrap());
     assert!(get_logs().iter().any(|l| l.contains("auto_upgrade_applied")));
+    assert!(get_logs().iter().any(|l| l.contains("upgrade_applied") && l.contains(H1)));
     assert_eq!(c.get_auto_upgrade().installed.as_deref(), Some(H1));
     assert!(c.get_auto_upgrade().pending.is_none());
-    at(TA, "anyone.near", 0, p.eta_ns.0 + 3);
-    assert_eq!(outcome(|| c.apply_auto_upgrade()), "E_AUTO_NONE");
-    schedule(&mut c, p.eta_ns.0 + 3, approved(&[H1]));
+    // nothing new: an apply asks and refuses; a schedule records nothing
+    testing_env!(VMContextBuilder::new()
+        .current_account_id(a(TA))
+        .predecessor_account_id(a("anyone.near"))
+        .block_height(1_000)
+        .block_timestamp(T0 + 4)
+        .account_balance(NearToken::from_yoctonear(10 * NEAR))
+        .storage_usage(100_000)
+        .prepaid_gas(Gas::from_tgas(300))
+        .build());
+    assert_eq!(apply(&mut c, T0 + 4, approved(&[H1])), "ok");
+    assert!(get_created_receipts().is_empty());
+    assert!(get_logs()[0].contains("nothing_new"), "{:?}", get_logs());
+    schedule(&mut c, T0 + 5, approved(&[H1]));
     assert!(c.get_auto_upgrade().pending.is_none());
     assert!(get_logs()[0].contains("nothing_new"));
 }
 
+/// The checks on the code itself stay: the approved list re-read at apply (A-08: a pending hash the
+/// factory stopped approving is dropped), an unreadable list, vetoes, off; a callback older code
+/// scheduled for another hash installs nothing.
 #[test]
 fn f01_revoked_foreign_unreadable_vetoed_off() {
     let mut c = ta_at(TA, "alice.near", None, T0);
     auto_on(&mut c, "alice.near", T0);
     schedule(&mut c, T0 + 1, approved(&[H1]));
     let eta = c.get_auto_upgrade().pending.unwrap().eta_ns.0;
-    // revoked before the eta: refused at apply, nothing scheduled
-    for (r, why) in [
-        (approved(&[]), "not_approved"),
-        (approved(&[H2]), "not_approved"),
-        (PromiseResult::Failed, "not_approved"),
-        (PromiseResult::Successful(b"{\"x\":1}".to_vec()), "not_approved"),
-    ] {
+    // unreadable: refused, the pending entry kept
+    for r in [PromiseResult::Failed, PromiseResult::Successful(b"{\"x\":1}".to_vec())] {
         assert_eq!(apply(&mut c, eta, r), "ok");
         assert!(get_created_receipts().is_empty());
-        assert!(get_logs()[0].contains(&format!("\"reason\":\"{why}\"")), "{:?}", get_logs());
-        assert!(c.get_auto_upgrade().pending.is_some(), "a refusal keeps the pending entry");
+        assert!(get_logs()[0].contains("\"reason\":\"factory_unreadable\""), "{:?}", get_logs());
+        assert!(c.get_auto_upgrade().pending.is_some(), "kept");
     }
-    // a foreign hash in a callback (not the pending one) is refused
-    cb_ctx(eta, approved(&[H1, H2]));
-    c.on_auto_apply_checked(H2.parse().unwrap());
+    // A-08 (UNR-C-07): revoked: the pending entry is dropped and nothing installs
+    assert_eq!(apply(&mut c, eta, approved(&[])), "ok");
     assert!(get_created_receipts().is_empty());
-    assert!(get_logs()[0].contains("not_pending"));
+    assert!(get_logs().iter().any(|l| l.contains("auto_upgrade_dropped") && l.contains("not_approved")));
+    assert!(get_logs().iter().any(|l| l.contains("\"reason\":\"nothing_new\"")));
+    assert!(c.get_auto_upgrade().pending.is_none());
+    schedule(&mut c, eta, approved(&[H1]));
+    // a callback older code scheduled for another hash than the one chosen now: nothing
+    cb_ctx(eta, approved(&[H1, H2]));
+    c.on_auto_apply_checked(Some(H2.parse().unwrap()));
+    assert!(get_created_receipts().is_empty());
+    assert!(get_logs()[0].contains("nothing_new"));
     // device veto through execute (no new device method): cleared, and never scheduled again
     at(TA, TA, 0, eta);
     c.execute(vec![Op::CancelAutoUpgrade {}], "veto".into(), U64(eta + NS_PER_SEC), U128(0));
@@ -1352,6 +1401,9 @@ fn f01_revoked_foreign_unreadable_vetoed_off() {
     assert!(get_logs().iter().any(|l| l.contains("auto_upgrade_vetoed") && l.contains("\"by\":\"device\"")));
     schedule(&mut c, eta + 1, approved(&[H1]));
     assert!(c.get_auto_upgrade().pending.is_none(), "a vetoed hash is not rescheduled");
+    assert_eq!(apply(&mut c, eta + 1, approved(&[H1])), "ok");
+    assert!(get_created_receipts().is_empty(), "a vetoed hash never installs, even approved");
+    assert!(get_logs()[0].contains("nothing_new"));
     // a newer approved hash is
     schedule(&mut c, eta + 2, approved(&[H1, H2]));
     assert_eq!(c.get_auto_upgrade().pending.unwrap().code_hash, H2);
@@ -1416,7 +1468,7 @@ fn f01_signed_ops_and_never_in_an_order_fire() {
 #[test]
 fn f02_f03_migrate_gas_and_state_version() {
     let mut c = ta_at(TA, "alice.near", None, T0);
-    assert_eq!(c.get_auto_upgrade().state_version, 160);
+    assert_eq!(c.get_auto_upgrade().state_version, crate::upgrade::STATE_VERSION);
     at(TA, "alice.near", 1, T0);
     c.owner_upgrade(H1.parse().unwrap());
     let rs = get_created_receipts();
@@ -1438,7 +1490,7 @@ fn f02_f03_migrate_gas_and_state_version() {
     env::state_write(&c);
     at(TA, TA, 0, T0 + 1);
     let m = TradingAccount::migrate();
-    assert_eq!(m.get_auto_upgrade().state_version, 160);
+    assert_eq!(m.get_auto_upgrade().state_version, crate::upgrade::STATE_VERSION);
 }
 
 /// F-03: the raw storage key space is collision-free. Every key the account writes is listed
@@ -1488,6 +1540,39 @@ fn f03_raw_storage_keys_never_collide() {
         (crate::intents::K_DESTS, Fixed(3)),
         (crate::intents::K_WITHDRAW_DAY, Fixed(2)),
         (crate::intents::K_WITHDRAW_CAP_USD, Fixed(2)),
+        (b"om", Fixed(10)), // venues/order_terms.rs K_MAX_OUT + u64 (1.6.0; was missing here)
+        // ---- v1.7.0 (plan §3.3, §5.7; WP9 owns this table, each WP keeps its key's shape) ----
+        (K_GAS_KEYS, Fixed(2)), // `ag` gas-key records, keyed by role inside one record
+        (b"pc", Fixed(2)),      // applied platform config
+        (b"pq", Fixed(2)),      // pending widening items
+        (b"pv", Fixed(2)),      // vetoed item identities
+        (b"px", Fixed(2)),      // the restriction overlay (fixed size)
+        (b"po", Fixed(2)),      // owner options, fee records, overrides
+        (b"oa", Fixed(2)),      // carried owner consents (never Var: "o" + u64 is an order)
+        (b"ps", Fixed(2)),      // highest config seq seen
+        (b"rb", Fixed(10)),     // rebased order + u64
+        (b"ro", Fixed(10)),     // route order class + u64
+        (crate::chain::store::K_ROUTE_ORDER_IDS, Fixed(2)), // route order id index
+        (b"rr", Fixed(10)),     // order rate + u64
+        (b"rf", Fixed(10)),     // re-fire counter and fire budget + u64
+        (b"vs", Var),           // reserved: the venue storage window WP6 no longer keeps (P7 removed)
+        (b"gf", Fixed(2)),      // reserved: the removed gas fund counter (queue-contract Q9)
+        (b"fb", Fixed(2)),      // account fire counter (alarm only)
+        (b"pa", Fixed(2)),      // proven auth keys (the plan's `ap` is K_APPLYING)
+        (crate::unwrap::K_UNWRAP_PENDING, Fixed(2)), // pending U1 unwrap (WP6)
+        (b"rl", Fixed(2)),      // role registry (the plan's `rn` is K_CONT_NEXT)
+        (crate::chain::K_SELL_FEE, Var), // WP5 5e: an IntentsSell route's frozen fee bps + route id
+        (b"rq", Fixed(2)),      // WP2 (T10, T13): the owner's route terms
+        (owner::K_NONCE_FLOOR, Fixed(2)), // C70-16 (M5): the used-nonce floor
+        (crate::K_ORDERS_PENDING, Fixed(2)), // C70-29 (F2): the pending order ids
+        (crate::chain::store::K_ROUTE_HELD, Fixed(2)), // WP5b: the listed Held route ids
+        (crate::chain::store::K_ROUTE_FLIGHT, Fixed(2)), // WP5b: the listed in-flight routes
+        (crate::chain::store::K_ROUTE_FLIGHT_PARTIAL, Fixed(2)), // W24: incomplete flight listing marker
+        (crate::close::K_CLOSE, Fixed(2)),     // C70-50: close state machine record / UNR-F-02 abort lock sentinel
+        (crate::close::K_CLOSE_VENUES, Fixed(2)), // UNR-G-01: TTL-bounded in-flight venue-scan lock & monotonic seq
+        (crate::platform::records::K_VGONE, Var), // UNR-E-17: tombstoned venue ids (vg + u32)
+        (crate::K_KEY_HOLD, Fixed(2)),         // UNR-E-06: short-lived pending AddKey storage hold
+        (owner::K_PQ_POLICY, Fixed(2)),        // Stage B: opt-in hybrid PQ policy flag
     ];
     let meets = |a: L, b: L, min: usize| match (a, b) {
         (Fixed(x), Fixed(y)) => x == y,
@@ -1511,7 +1596,11 @@ fn f03_raw_storage_keys_never_collide() {
         }
     }
     // every 2-letter constant in the list is distinct (a duplicate would show above as equal)
-    assert_eq!(keys.len(), 35);
+    assert_eq!(keys.len(), 67);
+    let mut seen: Vec<&[u8]> = keys.iter().map(|(k, _)| *k).collect();
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), keys.len(), "a raw key is listed twice");
 }
 
 /// F-19: owner-only rescue to the owner's home, both doors; never self / the verifier / a
@@ -1665,7 +1754,7 @@ mod review2 {
         call_gas("griefer.near", eta, 250);
         c.apply_auto_upgrade();
         cb_gas(eta, 37, approved(&[H1]));
-        c.on_auto_apply_checked(H1.parse().unwrap());
+        c.on_auto_apply_checked(None);
         assert!(get_created_receipts().is_empty(), "no batch with a starved callback");
         assert!(get_logs()[0].contains("\"reason\":\"low_gas\""), "{:?}", get_logs());
         assert_eq!(c.get_auto_upgrade().pending.unwrap().eta_ns.0, eta);
@@ -1680,7 +1769,7 @@ mod review2 {
         call_gas("griefer.near", eta, 300);
         c.apply_auto_upgrade();
         cb_gas(eta, 250, approved(&[H1]));
-        c.on_auto_apply_checked(H1.parse().unwrap());
+        c.on_auto_apply_checked(None);
         assert!(upgraded_to(H1));
         // the batch failed: nothing installed; the keeper schedules again
         sched(&mut c, eta + 1, &[H1]);
@@ -1738,10 +1827,10 @@ mod review2 {
         assert!(c.get_day().gas_spent_yocto.0 > 0, "charged");
     }
 
-    /// R2-04: a pending hash the factory stops approving is dropped; a re-approval gets a fresh
-    /// 72 h window.
+    /// R2-04: a pending hash the factory stops approving is dropped; a re-approval is scheduled
+    /// afresh (v1.7, WP4: at once, as every approved hash).
     #[test]
-    fn r2_04_reapproved_hash_gets_a_fresh_window() {
+    fn r2_04_reapproved_hash_is_scheduled_afresh() {
         let mut c = scheduled(T0 + 1);
         let eta = c.get_auto_upgrade().pending.unwrap().eta_ns.0;
         sched(&mut c, T0 + 2, &[]);
@@ -1749,7 +1838,7 @@ mod review2 {
         assert!(get_logs().iter().any(|l| l.contains("auto_upgrade_dropped")));
         let later = eta + 10 * 24 * 3_600 * NS_PER_SEC;
         sched(&mut c, later, &[H1]);
-        assert!(c.get_auto_upgrade().pending.unwrap().eta_ns.0 >= later + AUTO_UPGRADE_DELAY_NS);
+        assert_eq!(c.get_auto_upgrade().pending.unwrap().eta_ns.0, later);
     }
 
     /// R2-09: apply waits for a route lock, a settle in flight, a pending order fire and a
@@ -1774,12 +1863,13 @@ mod review2 {
                 Default::default(),
                 vec![approved(&[H1])],
             );
-            c.on_auto_apply_checked(H1.parse().unwrap());
+            c.on_auto_apply_checked(None);
             get_created_receipts().is_empty()
         };
         // a Chain between its legs (Q lock)
         at(TA, TA, 0, eta);
         crate::chain::store::lock("zec.omft.near", "r1");
+        crate::upgrade::mark_in_flight(crate::chain::LOCK_TTL_BLOCKS);
         assert!(try_apply(&mut c, 1), "waits for the lock");
         assert!(get_logs()[0].contains("in_flight"));
         // lock window over: goes through
@@ -1822,7 +1912,8 @@ mod review2 {
     }
 
     /// R2-10: 16 vetoes kept; R2-11: init's code_hash is the installed code (never scheduled);
-    /// R2-12: an upgrade through the predecessor door removes `sv` until the new code writes it.
+    /// R2-12 (1.6.0: the predecessor door removed `sv`) is replaced in 1.7.0 by plan §5.12 M15: no
+    /// door removes `sv`, and the old-code guard (A-15) keeps code that never writes it out.
     #[test]
     fn r2_10_11_12_vetoes_installed_code_and_state_version() {
         assert_eq!(crate::upgrade::MAX_VETOED, 16);
@@ -1847,10 +1938,12 @@ mod review2 {
         assert!(c.get_auto_upgrade().pending.is_none(), "its own code is never scheduled");
         at(TA, "alice.near", 1, T0 + 2);
         c.owner_upgrade(H2.parse().unwrap());
-        assert_eq!(c.get_auto_upgrade().state_version, 0, "sv unknown until the new code's migrate");
+        let sv = crate::upgrade::STATE_VERSION;
+        assert_eq!(c.get_auto_upgrade().state_version, sv, "kept by the door (M15)");
         cb_ctx(T0 + 3, PromiseResult::Successful(vec![]));
-        c.on_code_installed(H2.parse().unwrap());
-        assert_eq!(c.get_auto_upgrade().state_version, 160);
+        TradingAccount::on_code_installed(H2.parse().unwrap());
+        assert_eq!(c.get_auto_upgrade().state_version, sv);
+        assert_eq!(c.get_auto_upgrade().installed.as_deref(), Some(H2), "A-15: ch recorded");
     }
 }
 
@@ -1908,6 +2001,7 @@ mod owner_doors_in_flight {
         match b {
             Busy::Lock => {
                 store::lock("zec.omft.near", "r1");
+                crate::upgrade::mark_in_flight(LOCK_TTL_BLOCKS);
                 Some(H0 + LOCK_TTL_BLOCKS)
             }
             Busy::Settle => {
@@ -1922,8 +2016,10 @@ mod owner_doors_in_flight {
                 None
             }
             Busy::Route => {
-                // a continuation fired at H0 (its callback not landed): ROUTE_PENDING_TTL_BLOCKS
+                // a continuation fired at H0 (its callback not landed): what `fire_continuation` writes, its route
+                // pending and (C70-78) its fire mark for ROUTE_PENDING_TTL_BLOCKS
                 store::save_route("r2", &route(true)).unwrap();
+                crate::upgrade::mark_in_flight(ROUTE_PENDING_TTL_BLOCKS);
                 Some(H0 + ROUTE_PENDING_TTL_BLOCKS)
             }
         }
@@ -2115,9 +2211,23 @@ mod owner_doors_in_flight {
             Route { kind: RouteKind::IntentsSell, origin: a("zec.omft.near"), cont: None, ..route(false) };
         store::save_route("r9", &r).unwrap();
         let cid = store::new_cont("r9");
-        c.execute_order(U64(cid), vec![Op::IntentsPull(pull())]);
+        c.execute_order(U64(cid), vec![Op::IntentsPull(pull())], None, crate::tests::rev(U64(cid)));
         assert!(store::load_route("r9").unwrap().pending);
         assert!(store::lock_of("zec.omft.near").is_none());
+        // C70-78: the fire's mark, named by the block it opened in, rides to on_cont_pulled
+        let args = get_created_receipts()
+            .iter()
+            .flat_map(|r| r.actions.iter())
+            .find_map(|x| match x {
+                MockAction::FunctionCallWeight { method_name, args, .. }
+                    if method_name == b"on_cont_pulled" =>
+                {
+                    near_sdk::serde_json::from_slice::<near_sdk::serde_json::Value>(args).ok()
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(args["mark"], H0.to_string());
         cid
     }
 
@@ -2156,16 +2266,29 @@ mod owner_doors_in_flight {
             assert_eq!((r.state, r.pending, r.credited.0, r.spent.0), (RouteState::Funded, true, 0, 0));
             ctx(TA, 0, end + 1, None);
             assert_eq!(
-                outcome(|| c.execute_order(U64(cid), vec![Op::IntentsPull(pull())])),
+                outcome(|| c.execute_order(
+                    U64(cid),
+                    vec![Op::IntentsPull(pull())],
+                    None,
+                    crate::tests::rev(U64(cid))
+                )),
                 "E_ORDER_PENDING"
             );
             // the late callback (e.g. on the new code): the route settles once, from its own state
             ctx(TA, 0, end + 2, Some(PromiseResult::Successful(b"\"1000\"".to_vec())));
-            c.on_cont_pulled("r9".into(), pull(), None);
+            c.on_cont_pulled("r9".into(), pull(), None, None, None, None, None);
             let r = store::load_route("r9").unwrap();
             assert_eq!((r.state, r.pending, r.credited.0), (RouteState::Done, false, 1000));
             ctx(TA, 0, end + 3, None);
-            assert_eq!(outcome(|| c.execute_order(U64(cid), vec![Op::IntentsPull(pull())])), "E_NO_ORDER");
+            assert_eq!(
+                outcome(|| c.execute_order(
+                    U64(cid),
+                    vec![Op::IntentsPull(pull())],
+                    None,
+                    crate::tests::rev(U64(cid))
+                )),
+                "E_NO_ORDER"
+            );
         }
     }
 
@@ -2177,7 +2300,8 @@ mod owner_doors_in_flight {
         stuck_continuation(&mut c);
         assert_eq!(pred_upgrade(&mut c, H0 + 1), "E_IN_FLIGHT");
         ctx(TA, 0, H0 + 1, Some(PromiseResult::Failed));
-        c.on_cont_pulled("r9".into(), pull(), None);
+        // the args the fire scheduled: its mark is the window it opened at H0 (`stuck_continuation`)
+        c.on_cont_pulled("r9".into(), pull(), None, None, None, None, Some(U64(H0)));
         let r = store::load_route("r9").unwrap();
         assert_eq!((r.state, r.pending), (RouteState::Funded, false));
         assert_eq!(pred_upgrade(&mut c, H0 + 2), "ok");
@@ -2267,8 +2391,16 @@ mod owner_doors_in_flight {
                 .collect()
         }
 
+        /// Routes closed by expiry in the last call's logs. v1.7 (A-02): one aggregate
+        /// `routes_expired{count, ids, ...}` per sweep, never one event per route.
         fn expired_events() -> usize {
-            get_logs().iter().filter(|l| l.contains("\"event\":\"route_expired\"")).count()
+            get_logs()
+                .iter()
+                .filter_map(|l| l.strip_prefix("EVENT_JSON:"))
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .filter(|v| v["event"] == "routes_expired")
+                .map(|v| v["data"]["count"].as_u64().unwrap() as usize)
+                .sum()
         }
 
         /// F1 (was `owner_recovery_leaves_the_route_funded_forever`): the documented recovery
@@ -2285,15 +2417,25 @@ mod owner_doors_in_flight {
             // taken by a sibling's continuation, `stranded_sibling_expires`)
             // after both deadlines: the hold pull gets "0", the refund finds no wNEAR
             at_time(TA, 0, H0 + 2, LATE, None);
-            c.execute_order(U64(cid), vec![Op::IntentsPull(pull("zec.omft.near", 1000))]);
+            c.execute_order(
+                U64(cid),
+                vec![Op::IntentsPull(pull("zec.omft.near", 1000))],
+                None,
+                crate::tests::rev(U64(cid)),
+            );
             at_time(TA, 0, H0 + 3, LATE, ok_result(0));
-            c.on_cont_pulled("rb".into(), pull("zec.omft.near", 1000), None);
+            c.on_cont_pulled("rb".into(), pull("zec.omft.near", 1000), None, None, None, None, None);
             at_time(TA, 0, H0 + 4, LATE, None);
-            c.execute_order(U64(cid), vec![Op::IntentsPull(pull("wrap.near", NEAR))]);
+            c.execute_order(
+                U64(cid),
+                vec![Op::IntentsPull(pull("wrap.near", NEAR))],
+                None,
+                crate::tests::rev(U64(cid)),
+            );
             at_time(TA, 0, H0 + 5, LATE, ok_result(0));
-            c.on_cont_refund_check("rb".into(), pull("wrap.near", NEAR));
+            c.on_cont_refund_check("rb".into(), pull("wrap.near", NEAR), None, None, None);
             at_time(TA, 0, H0 + 6, LATE, ok_result(0));
-            c.on_cont_pulled("rb".into(), pull("wrap.near", NEAR), None);
+            c.on_cont_pulled("rb".into(), pull("wrap.near", NEAR), None, None, None, None, None);
             assert_eq!(store::load_route("rb").unwrap().state, RouteState::Funded);
             // the last instant before expiry: still the route's own tokens
             at_time(TA, 0, H0 + 7, EXPIRY - 1, None);
@@ -2315,7 +2457,12 @@ mod owner_doors_in_flight {
             assert!(fee_transfers().is_empty());
             assert_eq!(expired_events(), 0);
             assert_eq!(
-                outcome(|| c.execute_order(U64(cid), vec![Op::IntentsPull(pull("zec.omft.near", 1000))])),
+                outcome(|| c.execute_order(
+                    U64(cid),
+                    vec![Op::IntentsPull(pull("zec.omft.near", 1000))],
+                    None,
+                    crate::tests::rev(U64(cid))
+                )),
                 "E_NO_ORDER"
             );
             assert!(!store::route_live("rb"), "its id may be used again");
@@ -2373,21 +2520,36 @@ mod owner_doors_in_flight {
             let cb = funded("rb", 990);
             let bound = 1000 + 1000 * 100 / 10_000; // q_quoted x (1 + 1%)
             at_time(TA, 0, H0 + 1, LATE, None);
-            c.execute_order(U64(ca), vec![Op::IntentsPull(pull("zec.omft.near", bound))]);
+            c.execute_order(
+                U64(ca),
+                vec![Op::IntentsPull(pull("zec.omft.near", bound))],
+                None,
+                crate::tests::rev(U64(ca)),
+            );
             at_time(TA, 0, H0 + 2, LATE, ok_result(bound));
-            c.on_cont_pulled("ra".into(), pull("zec.omft.near", bound), None);
+            c.on_cont_pulled("ra".into(), pull("zec.omft.near", bound), None, None, None, None, None);
             assert_eq!(store::load_route("ra").unwrap().state, RouteState::Held);
             let left = 1980 - bound;
             at_time(TA, 0, H0 + 3, LATE, None);
             assert_eq!(
-                outcome(|| c.execute_order(U64(cb), vec![Op::IntentsPull(pull("zec.omft.near", left))])),
+                outcome(|| c.execute_order(
+                    U64(cb),
+                    vec![Op::IntentsPull(pull("zec.omft.near", left))],
+                    None,
+                    crate::tests::rev(U64(cb))
+                )),
                 "E_CONT_AMOUNT"
             );
-            c.execute_order(U64(cb), vec![Op::IntentsPull(pull("wrap.near", NEAR))]);
+            c.execute_order(
+                U64(cb),
+                vec![Op::IntentsPull(pull("wrap.near", NEAR))],
+                None,
+                crate::tests::rev(U64(cb)),
+            );
             at_time(TA, 0, H0 + 4, LATE, ok_result(left));
-            c.on_cont_refund_check("rb".into(), pull("wrap.near", NEAR));
+            c.on_cont_refund_check("rb".into(), pull("wrap.near", NEAR), None, None, None);
             at_time(TA, 0, H0 + 5, LATE, ok_result(0));
-            c.on_cont_pulled("rb".into(), pull("wrap.near", NEAR), None);
+            c.on_cont_pulled("rb".into(), pull("wrap.near", NEAR), None, None, None, None, None);
             assert_eq!(store::load_route("rb").unwrap().state, RouteState::Funded);
             for i in 0..15 {
                 funded(&format!("x{i}"), 990);
@@ -2398,7 +2560,7 @@ mod owner_doors_in_flight {
             // the next sweep (here a device pull of another token) closes all 16, each once; the
             // Held one is untouched
             c.withdraw_from_intents(a("usdc.near"), U128(1));
-            // INDEP-2: one transfer for the sweep's paid fees (each still has its route_expired)
+            // INDEP-2: one transfer for the sweep's paid fees (v1.7: one aggregate event)
             assert_eq!(fee_transfers(), vec![16 * FEE]);
             assert_eq!(expired_events(), 16);
             assert_eq!(store::load_route("ra").unwrap().state, RouteState::Held);
@@ -2415,11 +2577,36 @@ mod owner_doors_in_flight {
             funded("rb", 990);
             for t in ["zec.omft.near", "wrap.near"] {
                 at_time("alice.near", 1, H0 + 1, LATE, None);
-                assert_eq!(outcome(|| c.owner_withdraw_from_intents(a(t), U128(1))), "E_Q_BUSY", "{t}");
+                assert_eq!(outcome(|| c.owner_withdraw_from_intents(a(t), U128(1), None)), "E_Q_BUSY", "{t}");
             }
             at_time("alice.near", 1, H0 + 1, LATE, None);
-            assert_eq!(outcome(|| c.owner_withdraw_from_intents(a("usdc.near"), U128(1))), "ok");
+            assert_eq!(outcome(|| c.owner_withdraw_from_intents(a("usdc.near"), U128(1), None)), "ok");
             assert_eq!(c.get_intents_reserved(), vec![a("wrap.near"), a("zec.omft.near")]);
+        }
+
+        /// v1.7 (WP4, X-05; owner-call.md rows 18-19): `owner_call` to a token a live route
+        /// reserves (its Q, its origin, wNEAR) is `E_Q_BUSY`; once the route expired the sweep closes
+        /// it first (its escrow paid) and the call goes.
+        #[test]
+        fn wp4_owner_call_refuses_a_live_routes_tokens() {
+            let mut c = ta_at(TA, "alice.near", None, T0);
+            at_time(TA, 0, H0, NOW, None);
+            funded("rb", 990);
+            let call = |c: &mut TradingAccount, t: &str| {
+                outcome(|| c.owner_call(a(t), "claim".into(), "{}".into(), U128(0), U64(TGAS)))
+            };
+            for t in ["zec.omft.near", "wrap.near"] {
+                at_time("alice.near", 1, H0 + 1, LATE, None);
+                assert_eq!(call(&mut c, t), "E_Q_BUSY", "{t}");
+                assert!(get_created_receipts().is_empty());
+            }
+            at_time("alice.near", 1, H0 + 1, LATE, None);
+            assert_eq!(call(&mut c, "usdc.near"), "ok");
+            at_time("alice.near", 1, H0 + 1, EXPIRY, None);
+            assert_eq!(call(&mut c, "zec.omft.near"), "ok");
+            assert_eq!(store::load_route("rb").unwrap().state, RouteState::Expired);
+            assert_eq!(fee_transfers(), vec![FEE], "the expired route's escrow paid first");
+            assert_eq!(get_created_receipts().last().unwrap().receiver_id, a("zec.omft.near"));
         }
 
         /// Owner guard, signed door: the `withdraw_from_intents` op runs the same body (E_Q_BUSY
@@ -2461,7 +2648,7 @@ mod owner_doors_in_flight {
             funded("rb", 990);
             at_time("alice.near", 1, H0 + 1, EXPIRY, None);
             assert!(c.get_intents_reserved().is_empty());
-            assert_eq!(outcome(|| c.owner_withdraw_from_intents(a("zec.omft.near"), U128(1000))), "ok");
+            assert_eq!(outcome(|| c.owner_withdraw_from_intents(a("zec.omft.near"), U128(1000), None)), "ok");
             assert_eq!(store::load_route("rb").unwrap().state, RouteState::Expired);
             assert_eq!(fee_transfers(), vec![FEE]);
             // stuck: pending since H0, nothing expires it (its escrow stays, R2-09 decision)
@@ -2471,10 +2658,13 @@ mod owner_doors_in_flight {
             let end = H0 + ROUTE_PENDING_TTL_BLOCKS;
             at_time("alice.near", 1, end - 1, NOW + 365 * DAY, None);
             assert_eq!(c.get_intents_reserved(), vec![a("wrap.near"), a("zec.omft.near")], "fire may land");
-            assert_eq!(outcome(|| c.owner_withdraw_from_intents(a("zec.omft.near"), U128(1))), "E_Q_BUSY");
+            assert_eq!(
+                outcome(|| c.owner_withdraw_from_intents(a("zec.omft.near"), U128(1), None)),
+                "E_Q_BUSY"
+            );
             at_time("alice.near", 1, end, NOW + 365 * DAY, None);
             assert!(c.get_intents_reserved().is_empty());
-            assert_eq!(outcome(|| c.owner_withdraw_from_intents(a("zec.omft.near"), U128(1000))), "ok");
+            assert_eq!(outcome(|| c.owner_withdraw_from_intents(a("zec.omft.near"), U128(1000), None)), "ok");
             at_time(TA, 0, end, NOW + 365 * DAY, None);
             assert_eq!(outcome(|| c.withdraw_from_intents(a("wrap.near"), U128(1))), "ok", "device too");
             assert_eq!(
@@ -2490,7 +2680,10 @@ mod owner_doors_in_flight {
         fn far_quote_deadline_is_capped() {
             let r = Route { quote_deadline_ns: U64(u64::MAX), ..route(false) };
             let cont = r.cont_deadline_ns.0;
-            assert_eq!(r.expires_at(), cont + crate::chain::ROUTE_QUOTE_SPAN_NS + ROUTE_EXPIRY_GRACE_NS);
+            // v1.7 (A-03): an IntentsBuy route's quote counts up to the continuation + 168 h (a sell's: 24 h)
+            assert_eq!(r.expires_at(), cont + crate::chain::BUY_QUOTE_SPAN_NS + ROUTE_EXPIRY_GRACE_NS);
+            let s = Route { kind: RouteKind::IntentsSell, ..r };
+            assert_eq!(s.expires_at(), cont + crate::chain::ROUTE_QUOTE_SPAN_NS + ROUTE_EXPIRY_GRACE_NS);
             assert_eq!(route(false).expires_at(), EXPIRY - 1);
         }
 
@@ -2508,12 +2701,9 @@ mod owner_doors_in_flight {
             let b = env::storage_read(&k).unwrap();
             env::storage_write(&k, &b[..b.len() - 8]);
             assert_eq!(outcome(|| drop(store::load_route("old"))), "E_STATE");
-            assert_eq!(
-                outcome(|| {
-                    let _ = crate::upgrade::in_flight();
-                }),
-                "E_STATE"
-            );
+            // C70-78: the doors read no route (a continuation is its fire's mark); `migrate` is the one reader of
+            // a route this layout left, below
+            assert!(!crate::upgrade::in_flight());
             // migrate (on a real chain every height is past the bound from height 0)
             env::state_write(&c);
             at_time(TA, 0, ROUTE_PENDING_TTL_BLOCKS, NOW, None);
@@ -2549,6 +2739,9 @@ mod owner_doors_in_flight {
             env::storage_write(&k, &b[..b.len() - 32]);
             assert_eq!(outcome(|| drop(store::load_via(7))), "E_STATE");
             env::state_write(&c);
+            // that layout comes only from code before V16-01, which wrote no `sv`: the hop's migrate walks the
+            // orders (C70-29: a reinstall of this code walks nothing)
+            env::storage_remove(crate::upgrade::K_STATE_VERSION);
             at_time(TA, 0, H0 + 1, NOW, None);
             let _m = TradingAccount::migrate();
             assert!(crate::load_order(7).is_none() && store::load_via(7).is_none());
@@ -2610,14 +2803,14 @@ mod owner_doors_in_flight {
             let amount = l - FEE;
             let got = outcome(|| c.owner_withdraw(None, U128(amount), a("alice.near")));
             assert_eq!(got, "E_HELD_BALANCE");
-            // what is really free goes through, the live escrow stays
+            // what is really free goes through, the live escrow + RESERVE stay kept (UNR-D-31)
             at_time("alice.near", 1, H0 + 3, EXPIRY, None);
-            let free = crate::liquid_balance() - 2 * FEE;
+            let free = crate::liquid_balance() - FEE - RESERVE;
             c.owner_withdraw(None, U128(free), a("alice.near"));
             // (the mock keeps the refused call's sweep: on chain it reverts and this call sweeps)
             assert_eq!(store::load_route("old").unwrap().state, RouteState::Expired);
             assert_eq!(store::escrow_total(), FEE, "the live route still escrows FEE");
-            assert!(crate::liquid_balance() >= FEE, "left {}", crate::liquid_balance());
+            assert!(crate::liquid_balance() >= FEE + RESERVE, "left {}", crate::liquid_balance());
         }
 
         /// INDEP-1, callback site: withdraw_all's final native sweep (on_withdraw_all_report) must
@@ -2626,7 +2819,7 @@ mod owner_doors_in_flight {
         fn indep1_withdraw_all_report_keeps_a_live_routes_escrow_across_a_sweep() {
             let mut c = expired_and_live();
             at_time(TA, 0, H0 + 2, EXPIRY, None);
-            c.on_withdraw_all_report(a("alice.near"), vec![], None);
+            c.on_withdraw_all_report(a("alice.near"), vec![], None, None);
             assert_eq!(fee_transfers(), vec![FEE]);
             assert_eq!(store::escrow_total(), FEE);
             assert!(crate::liquid_balance() >= FEE, "left {} < live escrow {FEE}", crate::liquid_balance());
@@ -2684,7 +2877,7 @@ mod owner_doors_in_flight {
             }
             at_time(TA, 0, H0 + 1, EXPIRY, None);
             let g0 = env::used_gas().as_gas();
-            store::expire_routes(&a("fees.near"));
+            store::expire_routes(&a("fees.near"), 32, 0);
             let g = env::used_gas().as_gas() - g0;
             assert_eq!(expired_events(), 16);
             assert_eq!(fee_transfers(), vec![16 * FEE], "one transfer");
@@ -2716,13 +2909,13 @@ mod owner_doors_in_flight {
                 .block_timestamp(EXPIRY)
                 .prepaid_gas(Gas::from_tgas(300))
                 .build());
-            store::expire_routes(&a("fees.near"));
-            let paid: Vec<bool> = get_logs()
-                .iter()
-                .filter(|l| l.contains("route_expired"))
-                .map(|l| l.contains("\"fee_paid\":true"))
-                .collect();
-            assert_eq!(paid, vec![false, true]);
+            store::expire_routes(&a("fees.near"), 32, 0);
+            // v1.7 (A-02): the aggregate event carries what was paid and what was skipped
+            let ev = get_logs().into_iter().find(|l| l.contains("routes_expired")).unwrap();
+            assert!(
+                ev.contains(&format!("\"fee_paid_total\":\"{FEE}\",\"fee_skipped_total\":\"{FEE}\"")),
+                "{ev}"
+            );
             assert_eq!(fee_transfers(), vec![FEE]);
             assert!(crate::liquid_balance() >= crate::policy::RESERVE, "reserve kept");
             assert_eq!(store::escrow_total(), 0);
@@ -2765,5 +2958,190 @@ mod owner_doors_in_flight {
             );
             assert_eq!(outcome(|| drop(c.get_route("live".into()))), "E_STATE");
         }
+
+        // ------------------------------------------------ card queue-contract WP5b (3): the strand bound
+
+        /// The blocks after a fire from which its pending route or order counts as stranded: ROUTE_PENDING_TTL_BLOCKS
+        /// (300) + 24 receipts x 400 blocks (`chain::STRAND_BLOCKS`; written out so these rows run on the base code).
+        const BOUND: u64 = ROUTE_PENDING_TTL_BLOCKS + 24 * 400;
+
+        /// The rows' bound is the code's, and a V1 fire record (1.7.0 builds before WP5b (3)) still reads, its fire
+        /// height unknown (0): that order's fire keeps holding the doors until it settles or is cancelled.
+        #[test]
+        fn strand_bound_and_the_v1_fire_record() {
+            assert_eq!((crate::chain::STRAND_BLOCKS, BOUND), (9_900, 9_900));
+            let _c = ta_at(TA, "alice.near", None, T0);
+            at_time(TA, 0, H0 + 100_000, NOW, None);
+            let mut v = vec![1u8];
+            v.extend(
+                near_sdk::borsh::to_vec(&(4u64, 0u64, 2u32, 1u32, Vec::<(AccountId, u8)>::new())).unwrap(),
+            );
+            env::storage_write(&[b"rf".as_slice(), &7u64.to_le_bytes()].concat(), &v);
+            let rf = crate::fires::Rf::load(7);
+            assert_eq!((rf.nonce, rf.fires, rf.unproven, rf.fired), (4, 2, 1, 0));
+            assert!(!crate::fires::order_stranded(7), "unknown height: never stranded");
+        }
+
+        /// A continuation whose pull callback never ran (out of gas, a panic): one block before the bound anyone's
+        /// sweep leaves it (pending, its fee escrowed, its slot taken); from the bound its slot is free before any
+        /// sweep, and the first sweep closes it Expired, its escrowed fee out of `escrow_total` and paid as at
+        /// expiry (the pull may have delivered). Nothing else moves: the Q it pulled stays in the wallet. Red on the
+        /// base: pending for good (the slot and the escrow held).
+        #[test]
+        fn stuck_continuation_is_closed_past_the_strand_bound() {
+            let mut c = ta_at(TA, "alice.near", None, T0);
+            at_time(TA, 0, H0, NOW, None);
+            let cid = funded("rs", 990);
+            // past the continuation deadline: the pull-to-hold, fired at H0; its on_cont_pulled never runs
+            at_time(TA, 0, H0, LATE, None);
+            let fire = |c: &mut TradingAccount| {
+                outcome(|| {
+                    c.execute_order(
+                        U64(cid),
+                        vec![Op::IntentsPull(pull("zec.omft.near", 1000))],
+                        None,
+                        crate::tests::rev(U64(cid)),
+                    )
+                })
+            };
+            assert_eq!(fire(&mut c), "ok");
+            let r = store::load_route("rs").unwrap();
+            assert_eq!((r.state, r.pending, r.pending_height.0), (RouteState::Funded, true, H0));
+            at_time("anyone.near", 0, H0 + BOUND - 1, LATE, None);
+            c.sweep_routes();
+            let r = store::load_route("rs").unwrap();
+            assert_eq!(
+                (r.state, r.pending, r.fee_escrow.0),
+                (RouteState::Funded, true, FEE),
+                "one block before"
+            );
+            assert_eq!((store::escrow_total(), store::in_flight_count()), (FEE, 1));
+            assert!(fee_transfers().is_empty());
+            at_time("anyone.near", 0, H0 + BOUND, LATE, None);
+            assert_eq!(store::in_flight_count(), 0, "the slot is free at the bound");
+            c.sweep_routes();
+            let r = store::load_route("rs").unwrap();
+            assert_eq!((r.state, r.pending, r.fee_escrow.0), (RouteState::Expired, false, 0));
+            assert_eq!(store::escrow_total(), 0, "its fee left escrow_total");
+            assert_eq!(fee_transfers(), vec![FEE], "paid once, as at expiry");
+            assert_eq!(expired_events(), 1);
+            assert!(
+                get_created_receipts().iter().all(|x| x.receiver_id.as_str() == "fees.near"),
+                "nothing else"
+            );
+            assert!(!store::route_index().contains(&"rs".to_string()));
+            at_time(TA, 0, H0 + BOUND + 1, LATE, None);
+            assert_eq!(fire(&mut c), "E_NO_ORDER", "never fired again");
+            // its pull's callback landing after all: the closed route stays Expired (off the index, never Held)
+            at_time(TA, 0, H0 + BOUND + 2, LATE, ok_result(1000));
+            c.on_cont_pulled("rs".into(), pull("zec.omft.near", 1000), None, None, None, None, None);
+            let r = store::load_route("rs").unwrap();
+            assert_eq!((r.state, r.pending), (RouteState::Expired, false), "a late callback changes nothing");
+            assert!(get_created_receipts().is_empty());
+        }
+
+        /// The same for a continuation whose swap leg was sent (Pulled, its fee already earned) and whose
+        /// on_cont_swapped never ran: from the bound it takes no slot and the sweep closes it, moving nothing.
+        /// Red on the base: Pulled and pending for good, one of the 16 slots taken.
+        #[test]
+        fn stuck_swap_leg_frees_its_slot_past_the_strand_bound() {
+            let mut c = ta_at(TA, "alice.near", None, T0);
+            at_time(TA, 0, H0, NOW, None);
+            let r = Route { state: RouteState::Pulled, credited: U128(1000), ..route(true) };
+            store::save_route("rp", &r).unwrap();
+            at_time("anyone.near", 0, H0 + BOUND - 1, NOW + 365 * DAY, None);
+            c.sweep_routes();
+            assert_eq!(store::load_route("rp").unwrap().state, RouteState::Pulled, "one block before");
+            assert_eq!(store::in_flight_count(), 1);
+            at_time("anyone.near", 0, H0 + BOUND, NOW + 365 * DAY, None);
+            assert_eq!(store::in_flight_count(), 0, "the slot is free at the bound");
+            c.sweep_routes();
+            let r = store::load_route("rp").unwrap();
+            assert_eq!((r.state, r.pending, r.credited.0), (RouteState::Expired, false, 1000));
+            assert!(get_created_receipts().is_empty(), "nothing moves");
+        }
+
+        /// An order fired at H0 by the real `execute_order` whose settle never runs (on_swap_settled /
+        /// on_chain_settled out of gas, a panic): one block before the bound it holds the upgrade doors (E_IN_FLIGHT,
+        /// its settle window long over); from the bound `in_flight()` no longer counts it. It stays cancel-only: its
+        /// swap may have filled, so a refire is still refused (E_ORDER_PENDING) and the stored order is unchanged; the
+        /// owner's cancel removes it. A pending order with no fire height (`Busy::Order`, written without a fire)
+        /// keeps holding the doors (`stuck_order_fire_is_cleared_by_cancel`). Red on the base: E_IN_FLIGHT for good.
+        #[test]
+        fn stuck_order_fire_is_cancel_only_and_frees_the_doors_past_the_strand_bound() {
+            let mut c = ta_at(TA, "alice.near", None, T0);
+            ctx(TA, 0, H0, None);
+            let id = c
+                .place_order(
+                    a("wrap.near"),
+                    a("meme.near"),
+                    U128(NEAR / 10),
+                    U128(5),
+                    r#"{"kind":"limit","price":"0.001"}"#.into(),
+                    U64(NOW + 3_600 * NS_PER_SEC),
+                    vec![a("v2.ref-finance.near")],
+                )
+                .0;
+            let fire = |c: &mut TradingAccount| {
+                outcome(|| {
+                    c.execute_order(U64(id), order_buy_ops(NEAR / 10, 5), None, crate::tests::rev(U64(id)))
+                })
+            };
+            assert_eq!(fire(&mut c), "ok");
+            assert!(crate::load_order(id).unwrap().pending);
+            ctx(TA, 0, H0 + BOUND - 1, None);
+            assert!(crate::upgrade::in_flight(), "one block before");
+            assert_eq!(pred_upgrade(&mut c, H0 + BOUND - 1), "E_IN_FLIGHT");
+            ctx(TA, 0, H0 + BOUND, None);
+            assert!(!crate::upgrade::in_flight(), "the apply's condition, at the bound");
+            assert_eq!(fire(&mut c), "E_ORDER_PENDING", "cancel-only");
+            assert!(crate::load_order(id).unwrap().pending);
+            assert_eq!(pred_upgrade(&mut c, H0 + BOUND), "ok");
+            ctx("alice.near", 1, H0 + BOUND + 1, None);
+            c.cancel_order(U64(id));
+            assert!(crate::load_order(id).is_none());
+        }
     }
 }
+
+/// v1.7 WP5 5d (plan §3.5 `home`): HOME_DEST accepts an EVM home asset only on a chain of the
+/// account's effective `home` (pc's fixed slot): a chain removed there (a restriction or an
+/// accepted section) refuses E_HOME_DEST; the others still pay.
+#[test]
+fn v170_home_dest_reads_the_effective_home_chains() {
+    let k1 = Signer::secp256k1("o-k1-home");
+    let kinit = Some(OwnerAuthInit { kind: OwnerKind::Secp256k1, home: Home::Near });
+    let now = T0 + 10;
+    let base = "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near";
+    let arb = "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near";
+    let run = |asset: &str, chains: Option<Vec<String>>| {
+        let mut c = home_ta(&k1.owner_id(), kinit);
+        if let Some(ch) = chains {
+            at(TA, TA, 0, now);
+            crate::platform::allocate(100, 0).unwrap();
+            let old = crate::platform::load();
+            let mut new = old.clone();
+            new.pc.as_mut().unwrap().home = crate::platform::model::HomeSlot::from_list(&ch);
+            crate::platform::save(&old, &new);
+        }
+        at(TA, TA, 0, now);
+        let q = home_quote(&k1.owner_id(), "DESTINATION_CHAIN", asset, now);
+        outcome(|| wcc(&mut c, "h1", HOME_DEST, "wrap.near", NEAR, &q))
+    };
+    assert_eq!(run(base, None), "ok");
+    let no_base: Vec<String> = crate::platform::model::COMPILED_HOME
+        .iter()
+        .filter(|c| **c != "base")
+        .map(|c| c.to_string())
+        .collect();
+    assert_eq!(run(base, Some(no_base.clone())), "E_HOME_DEST");
+    assert_eq!(run(arb, Some(no_base)), "ok");
+}
+
+/// v1.7 (WP4): the owner and upgrade doors, with this module's signed-door helpers.
+#[path = "v170_owner.rs"]
+mod wp4;
+
+/// v1.7 (WP6s, C70-87): the one-call device switch, with this module's signed-door helpers.
+#[path = "v170_switch.rs"]
+mod wp6s;

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5d469b40c3360c72a45e7061a4cfc4d6c823559684a57fa5f1080828e0a1af0c # shrinks to i = 32, amount = 1, min_out = 1, gas = 20000000000000, setup = false

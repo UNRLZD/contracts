@@ -52,7 +52,7 @@ async fn exec_order(
 ) -> anyhow::Result<near_workspaces::result::ExecutionFinalResult> {
     Ok(auto
         .call(&u.account, "execute_order")
-        .args_json(json!({"order_id": id.to_string(), "ops": ops}))
+        .args_json(json!({"order_id": id.to_string(), "ops": ops, "revision": "0"}))
         .gas(Gas::from_tgas(300))
         .transact()
         .await?)
@@ -157,7 +157,8 @@ async fn b_execute_order_enforces_stored_terms() -> anyhow::Result<()> {
 #[tokio::test]
 async fn c_bounded_orders_and_caps_at_execution() -> anyhow::Result<()> {
     let env = Env::new().await?;
-    let u = env.user("oc", 5 * NEAR, (NEAR, 2 * NEAR)).await?;
+    // C70-29: a 5 N daily cap, room for 256 placements (each charges its 30 TGas prepay to the day)
+    let u = env.user("oc", 5 * NEAR, (NEAR, 5 * NEAR)).await?;
     let auto = runner(&u);
     // orders spend nothing when placed, even far beyond the caps
     let big = place(&env, &u, 3 * NEAR, 1).await?;
@@ -167,9 +168,13 @@ async fn c_bounded_orders_and_caps_at_execution() -> anyhow::Result<()> {
     let small = place(&env, &u, NEAR / 2, 1).await?;
     ok(exec_order(&auto, &u, small, order_ops(&env, NEAR / 2, 1)).await?)?;
     assert_eq!(env.day_spent(&u).await?, NEAR / 2 + fee(NEAR / 2) + STORAGE, "counted when executed");
-    // bounded: at most 64 open orders
+    // bounded: at most the effective max_open_orders (v1.7 config v1, O-08 / C70-29: 256; 1.6.0: 64)
+    let limits: Vec<Value> = env.worker.view(&u.account, "get_limits").await?.json()?;
+    let max: usize =
+        limits.iter().find(|l| l["name"] == "max_open_orders").unwrap()["value"].as_str().unwrap().parse()?;
+    assert_eq!(max, 256, "config v1 (O-08, C70-29)");
     let open: Vec<Value> = env.worker.view(&u.account, "get_orders").await?.json()?;
-    for _ in open.len()..64 {
+    for _ in open.len()..max {
         place(&env, &u, 1, 1).await?;
     }
     let exp = env.now_ns().await? + 3_600_000_000_000;
@@ -185,8 +190,8 @@ async fn c_bounded_orders_and_caps_at_execution() -> anyhow::Result<()> {
         .await?;
     fails_with(&r, "E_ORDER_LIMIT");
     let usage = env.worker.view_account(&u.account).await?.storage_usage;
-    println!("storage with 64 open orders: {usage} bytes");
-    assert!(usage < 40_000);
+    println!("storage with {max} open orders: {usage} bytes");
+    assert!(usage < 60_000, "measured 50,104 B at 256 (C70-29; 24,684 B at 128, 5d)");
     Ok(())
 }
 
@@ -204,7 +209,7 @@ async fn d_cancel_and_revoke_before_settlement() -> anyhow::Result<()> {
     let fire = tokio::spawn(async move {
         auto2
             .call(&u_acc, "execute_order")
-            .args_json(json!({"order_id": id.to_string(), "ops": ops}))
+            .args_json(json!({"order_id": id.to_string(), "ops": ops, "revision": "0"}))
             .gas(Gas::from_tgas(300))
             .transact()
             .await
@@ -238,14 +243,16 @@ async fn d_cancel_and_revoke_before_settlement() -> anyhow::Result<()> {
         .transact()
         .await?)?;
     assert!(order(&env, &u, id2).await?.is_null());
-    // revoke: the automation key is deleted; it can't execute anything afterwards
+    // revoke: the automation key can't execute anything afterwards (v1.7, C70-81: 1.6.0's meaning, the slot
+    // vacated; at near-workspaces' 10 TGas default its DeleteKey and callback do not fit, so the key waits
+    // retired, refused at once, for retry_dead_keys)
     let id3 = place(&env, &u, NEAR / 10, 1).await?;
     ok(u.device.call(&u.account, "revoke_automation").transact().await?)?;
     let r = exec_order(&auto, &u, id3, order_ops(&env, NEAR / 10, 1)).await;
     assert!(r.is_err() || r.unwrap().is_failure(), "revoked key still executes");
     assert_eq!(order(&env, &u, id3).await?["pending"], json!(false));
     let v: Option<String> = env.worker.view(&u.account, "get_automation_key").await?.json()?;
-    assert!(v.is_none());
+    assert!(v.is_none(), "vacated");
     Ok(())
 }
 
@@ -264,7 +271,7 @@ async fn e_exactly_once_under_concurrency() -> anyhow::Result<()> {
         let (a, acc, ops) = (auto.clone(), u.account.clone(), order_ops(&env, NEAR / 2, 1));
         tasks.push(tokio::spawn(async move {
             a.call(&acc, "execute_order")
-                .args_json(json!({"order_id": id.to_string(), "ops": ops}))
+                .args_json(json!({"order_id": id.to_string(), "ops": ops, "revision": "0"}))
                 .gas(Gas::from_tgas(300))
                 .transact()
                 .await
@@ -313,7 +320,7 @@ async fn upgrade_from_v1_2_keeps_state() -> anyhow::Result<()> {
         .transact()
         .await?)?;
     assert_eq!(env.global_hash(&u.account).await?, Some(v13));
-    assert_eq!(env.config(&u.account).await?["version"], "1.6.0");
+    assert_eq!(env.config(&u.account).await?["version"], "1.7.0");
     assert_eq!(env.day_spent(&u).await?, spent);
     fails_with(
         &env.exec(&u.device, &u.account, env.buy_ops(NEAR / 10, 1, false), "pre", NEAR).await?,
@@ -331,6 +338,9 @@ async fn upgrade_from_v1_2_keeps_state() -> anyhow::Result<()> {
         .call(&u.account, "owner_add_key")
         .args_json(json!({"public_key": sk.public_key(), "kind": "FunctionCall"}))
         .deposit(NearToken::from_yoctonear(1))
+        // the terminal's 1.7.0 attach (DOOR_ADD_KEY, @nt/trade ownerDoorGasTgas); the 20 TGas hand-set here
+        // on 8 Nov is under on_key_added's reserve GAS_KEY_ADDED_CB, about 36.4 TGas (C70-42 B2)
+        .gas(Gas::from_tgas(DOOR_ADD_KEY))
         .transact()
         .await?)?;
     let dev2 = Account::from_secret_key(u.account.clone(), sk, &env.worker);
@@ -350,7 +360,7 @@ async fn factory_multiple_device_keys() -> anyhow::Result<()> {
             .call(env.factory.id(), "create_account")
             .args_json(args)
             .deposit(NearToken::from_millinear(700))
-            .gas(Gas::from_tgas(100))
+            .gas(CREATE_GAS)
             .transact()
     };
     fails_with(
@@ -394,5 +404,56 @@ async fn factory_multiple_device_keys() -> anyhow::Result<()> {
         let dev = Account::from_secret_key(acc.clone(), sk, &env.worker);
         ok(env.exec(&dev, &acc, json!([{"NearDeposit": {"amount": "1"}}]), &format!("k{i}"), 0).await?)?;
     }
+    Ok(())
+}
+
+/// TA 1.7.0 WP6, T15 removed (docs/contracts/ta-170-time-rules.md; unit twin
+/// `t15_an_order_expires_whenever_its_owner_says`): a 24/7 order expires whenever its owner says, any time after
+/// now (91 days out, past 1.6.0's 90-day ceiling) or never (`u64::MAX`), at placement and through `UpdateOrder`;
+/// `get_orders` lists each with that expiry. Expiry at or before now: `E_EXPIRED`. RED on 1.6.0 (the 91-day
+/// placement is refused `E_EXPIRY_TOO_FAR`):
+///   NT_ACCOUNT_WASM=tests/fixtures/trading_account_v1_6_0.wasm cargo test --test orders t15_
+#[tokio::test]
+async fn t15_an_order_expires_whenever_its_owner_says() -> anyhow::Result<()> {
+    const DAY: u64 = 86_400_000_000_000;
+    let env = Env::new().await?;
+    let u = env.user("t15", 3 * NEAR, (NEAR, 2 * NEAR)).await?;
+    let place_at = |exp: u64| {
+        u.device
+            .call(&u.account, "place_order")
+            .args_json(json!({"token_in": env.wrap.id(), "token_out": env.meme.id(), "amount_in": "1",
+                "min_out": "1", "trigger_meta": "{\"kind\":\"limit\"}", "expires_at_ns": exp.to_string(),
+                "dexes": [env.rhea.id()]}))
+            .gas(Gas::from_tgas(30))
+            .transact()
+    };
+    let expiry = |orders: &[Value], id: &str| -> Option<u64> {
+        let o = orders.iter().find(|o| o["id"] == id)?;
+        o["expires_at_ns"].as_str()?.parse().ok()
+    };
+    let far = env.now_ns().await? + 91 * DAY;
+    let mut ids = vec![];
+    for exp in [far, u64::MAX] {
+        let id: String = okr(place_at(exp).await?)?.json()?;
+        ids.push((id, exp));
+    }
+    let listed: Vec<Value> = env.worker.view(&u.account, "get_orders").await?.json()?;
+    for (id, exp) in &ids {
+        assert_eq!(expiry(&listed, id), Some(*exp), "order {id} listed with its expiry");
+    }
+    // at or before now: never
+    let now = env.now_ns().await?;
+    fails_with(&place_at(now).await?, "E_EXPIRED");
+    fails_with(&place_at(now - 1).await?, "E_EXPIRED");
+    // UpdateOrder moves the 91-day order to never, and refuses an expiry before now
+    let id = &ids[0].0;
+    let upd = |exp: u64| json!([{"UpdateOrder": {"order_id": id, "amount_in": "1", "expires_at_ns": exp.to_string()}}]);
+    ok(env.exec(&u.device, &u.account, upd(u64::MAX), "t15-never", 0).await?)?;
+    let listed: Vec<Value> = env.worker.view(&u.account, "get_orders").await?.json()?;
+    assert_eq!(expiry(&listed, id), Some(u64::MAX), "moved to never");
+    let now = env.now_ns().await?;
+    fails_with(&env.exec(&u.device, &u.account, upd(now - 1), "t15-past", 0).await?, "E_EXPIRED");
+    let listed: Vec<Value> = env.worker.view(&u.account, "get_orders").await?.json()?;
+    assert_eq!(expiry(&listed, id), Some(u64::MAX), "a refused update changes nothing");
     Ok(())
 }

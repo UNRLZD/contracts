@@ -4,7 +4,7 @@ use super::exec::*;
 use super::quote::{self, Rules};
 use super::*;
 use crate::policy::NS_PER_SEC;
-use crate::{Caps, FeeConfig, Order, TradingAccount};
+use crate::{Caps, Dex, FeeConfig, Order, TradingAccount};
 use ed25519_dalek::{Signer, SigningKey};
 use near_sdk::mock::MockAction;
 use near_sdk::serde_json::{json, Map, Value};
@@ -13,6 +13,15 @@ use near_sdk::{env, testing_env, Gas, NearToken, PromiseResult, PublicKey};
 
 const NEAR: u128 = 1_000_000_000_000_000_000_000_000;
 const T0: u64 = 1_800_000_000_000_000_000;
+/// A gated fire's gate at the largest view gas a template may carry (venues/tax.rs gate_extra at
+/// TAX_VIEW_GAS_MAX): what the executor attaches on every 1.7.0 gated fire (CTO ruling B, card queue-contract W27)
+const GATE_MAX_TGAS: u64 = crate::platform::model::TAX_VIEW_GAS_MAX as u64
+    + venues::tax::GAS_TAX_GATE_CB
+    + 2 * crate::GAS_PER_ACTION;
+/// A 1.7.0 Nearrr buy's op gas: what nearrr_buy_plan declares (E_GAS below it; 235 since the Nearrr own terms
+/// 18 / 17, CTO 25 Nov 13:38Z; 221 before)
+const NEARRR_BUY_GAS: u64 =
+    (venues::factory::GAS_TAX_VIEW + venues::factory::GAS_CB_NEARRR - crate::GAS_CALLBACK) * TGAS;
 const ADDR: &str = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988";
 
 fn a(s: &str) -> AccountId {
@@ -39,7 +48,13 @@ fn allow() -> Vec<Dex> {
     ]
 }
 
-fn env_at<'a>(m: &'a AccountId, w: &'a AccountId, al: &'a [Dex], r: &'a AccountId, now: u64) -> Env<'a> {
+fn env_at<'a>(
+    m: &'a AccountId,
+    w: &'a AccountId,
+    al: &'a dyn crate::venues::Table,
+    r: &'a AccountId,
+    now: u64,
+) -> Env<'a> {
     Env { me: m, wrap: w, allow: al, referrer: r, fee_bps: 100, now_ns: now }
 }
 
@@ -245,22 +260,24 @@ fn chain_overlap_refused() {
 }
 
 #[test]
+#[allow(clippy::assertions_on_constants)]
 fn chain_gas_budget() {
+    // v1.7 (WP3, C3): 1.6.0 refused 200 + 150 + 80 > 265; the Chain is now bounded by the protocol's
+    // 1,000 TGas (MAX_CHAIN_GAS) and each leg by its family ceiling (Rhea / DCL 250)
     let mut c = chain(100, 110, 50);
     if let ChainLeg::FtTransferCall { gas, .. } = &mut c.leg1 {
-        *gas = U64(200 * TGAS);
+        *gas = U64(250 * TGAS);
     }
     if let ChainLeg::FtTransferCall { gas, .. } = &mut c.leg2 {
-        *gas = U64(150 * TGAS);
+        *gas = U64(250 * TGAS);
     }
-    assert_eq!(check(&c), Err(E_CHAIN_GAS));
-    // the limit itself passes: leg1 + leg2 + overhead == MAX_CHAIN_GAS
-    let mut c = chain(100, 110, 50);
-    let room = MAX_CHAIN_GAS - CHAIN_OVERHEAD_TGAS - 80;
-    if let ChainLeg::FtTransferCall { gas, .. } = &mut c.leg1 {
-        *gas = U64(room * TGAS);
+    assert_eq!(check(&c).unwrap().gas, (500 + CHAIN_OVERHEAD_TGAS) * TGAS);
+    assert!(500 + CHAIN_OVERHEAD_TGAS <= MAX_CHAIN_GAS);
+    // a leg past its family ceiling: E_GAS
+    if let ChainLeg::FtTransferCall { gas, .. } = &mut c.leg2 {
+        *gas = U64(251 * TGAS);
     }
-    assert_eq!(check(&c).unwrap().gas, MAX_CHAIN_GAS * TGAS);
+    assert_eq!(check(&c).err(), Some("E_GAS"));
 }
 
 #[test]
@@ -314,9 +331,9 @@ fn chain_order_checked_against_stored_legs() {
     o.token_out = a("other.near");
     assert_eq!(check_chain_order(&o, Some(&via()), &c, &p), Err(E_ORDER_MISMATCH));
     // kind: a Chain order only fires a Chain, a plain order never one
-    assert_eq!(check_order_kind(true, &[Op::Chain(Box::new(c.clone()))]), Ok(()));
-    assert_eq!(check_order_kind(false, &[Op::Chain(Box::new(c))]), Err(E_ORDER_OPS));
-    assert_eq!(check_order_kind(true, &[Op::NearDeposit { amount: U128(1) }]), Err(E_ORDER_OPS));
+    assert_eq!(check_order_kind(true, false, &[Op::Chain(Box::new(c.clone()))]), Ok(()));
+    assert_eq!(check_order_kind(false, false, &[Op::Chain(Box::new(c))]), Err(E_ORDER_OPS));
+    assert_eq!(check_order_kind(true, false, &[Op::NearDeposit { amount: U128(1) }]), Err(E_ORDER_OPS));
 }
 
 #[test]
@@ -388,7 +405,8 @@ fn buy_quote(amount: u128, now: u64) -> Map<String, Value> {
 fn fields(m: &Map<String, Value>, flex: bool, now: u64) -> Result<quote::Checked, &'static str> {
     let s = stable(&Value::Object(m.clone()));
     let (o, d) = if flex { ("zec.omft.near", "wrap.near") } else { ("wrap.near", "zec.omft.near") };
-    quote::check_fields(&s, &Rules { me: "abcd.tt.near", origin: o, dest: d, flex, now_ns: now })
+    let max_age_ns = quote::TRADE_QUOTE_MAX_AGE_NS;
+    quote::check_fields(&s, &Rules { me: "abcd.tt.near", origin: o, dest: d, flex, now_ns: now, max_age_ns })
 }
 
 #[test]
@@ -648,7 +666,7 @@ fn ctx_at(pred: &str, pk: Option<PublicKey>, now: u64, height: u64) {
         .block_timestamp(now)
         .block_height(height)
         .storage_usage(STORAGE_BYTES)
-        .prepaid_gas(Gas::from_tgas(300));
+        .prepaid_gas(Gas::from_tgas(crate::tests::MOCK_PREPAID_TGAS));
     if let Some(pk) = pk {
         b.signer_account_pk(pk);
     }
@@ -665,7 +683,7 @@ fn cb_ctx(results: Vec<PromiseResult>, height: u64) {
             .block_timestamp(T0 + 10)
             .block_height(height)
             .storage_usage(STORAGE_BYTES)
-            .prepaid_gas(Gas::from_tgas(300))
+            .prepaid_gas(Gas::from_tgas(crate::tests::MOCK_PREPAID_TGAS))
             .build(),
         near_sdk::test_vm_config(),
         near_sdk::RuntimeFeesConfig::test(),
@@ -706,7 +724,12 @@ fn panics<F: FnOnce() + std::panic::UnwindSafe>(f: F) -> String {
 }
 
 fn exec(c: &mut TradingAccount, ops: Vec<Op>, id: &str) {
-    c.execute(ops, id.into(), U64(env::block_timestamp() + 60 * NS_PER_SEC), U128(3 * NEAR));
+    c.execute(
+        crate::tests::out_regs(c, None, ops),
+        id.into(),
+        U64(env::block_timestamp() + 60 * NS_PER_SEC),
+        U128(3 * NEAR),
+    );
 }
 
 fn chain_ops() -> Vec<Op> {
@@ -719,7 +742,9 @@ fn st_of(rid: &str) -> ChainSt {
     let r = rs.iter().rev().find(|r| r.receiver_id == me()).expect("callback receipt");
     match &r.actions[0] {
         MockAction::FunctionCallWeight { method_name, args, .. } => {
-            assert_eq!(method_name, b"on_chain_start");
+            // v1.7 (WP3): the execute dispatches the lean `on_chain_measured`; its args are a `ChainSt` the 1.6.0
+            // step callbacks (still callable, I7) take too
+            assert!(method_name == b"on_chain_start" || method_name == b"on_chain_measured");
             let v: Value = near_sdk::serde_json::from_slice(args).unwrap();
             let st: ChainSt = near_sdk::serde_json::from_value(v["st"].clone()).unwrap();
             assert_eq!(st.rid, rid);
@@ -767,6 +792,26 @@ fn run_to_start() -> (TradingAccount, ChainSt) {
     exec(&mut c, chain_ops(), "r1");
     let st = st_of("r1");
     (c, st)
+}
+
+/// WP5b Q-E: a 1.6.0-shaped Chain receipt (`on_chain_start`, started by 1.6.0 code with 1.6.0's budgets) is asked for
+/// exactly 1.6.0's step budgets by this code, GAS_CHAIN_CB_160 10 per step callback (cca18512 chain/exec.rs:101-105:
+/// leg1 = 10 + view 5 + mid + 2 actions, mid = 10 + leg 2 + 10 + 2 actions), never the raised GAS_CHAIN_CB: more
+/// than the receipt holds would fail the promise mid-Chain.
+#[test]
+fn a_160_shaped_chain_receipt_keeps_160_step_budgets() {
+    assert_eq!((GAS_CHAIN_CB_160, GAS_CHAIN_CB), (10, 21));
+    let l2 = 80;
+    let mid = 10 + l2 + 10 + 2 * GAS_ACTION;
+    let leg1 = 10 + GAS_CHAIN_VIEW + mid + 2 * GAS_ACTION;
+    let (mut c, st) = run_to_start();
+    cb_ctx(vec![ok_u(7)], 101);
+    c.on_chain_start(st);
+    assert_eq!(cb_gas_of("on_chain_leg1"), leg1 * TGAS, "on_chain_leg1 gets 1.6.0's {leg1} TGas");
+    let st = next_st("on_chain_leg1");
+    cb_ctx(vec![ok_u(NEAR)], 102);
+    c.on_chain_leg1(st);
+    assert_eq!(cb_gas_of("on_chain_mid"), mid * TGAS, "on_chain_mid gets 1.6.0's {mid} TGas");
 }
 
 #[test]
@@ -906,9 +951,9 @@ fn with_relayer() -> TradingAccount {
         .block_timestamp(T0)
         .storage_usage(STORAGE_BYTES)
         .build());
-    c.owner_set_automation_key(relayer_pk(), U128(NEAR));
+    c.owner_set_automation_key(relayer_pk(), U128(NEAR), None, None);
     cb_ctx(vec![PromiseResult::Successful(vec![])], 100);
-    c.on_automation_set(relayer_pk(), None, None);
+    c.on_automation_set(relayer_pk(), None, None, None, None);
     c
 }
 
@@ -946,7 +991,13 @@ fn relayer_can_never_fund_1click() {
     assert_eq!(
         panics(std::panic::AssertUnwindSafe(|| c2.execute_order(
             id,
-            vec![Op::NearDeposit { amount: U128(NEAR) }, Op::IntentsSwap(intents_swap())]
+            crate::tests::out_regs(
+                &c2,
+                Some(id.0),
+                vec![Op::NearDeposit { amount: U128(NEAR) }, Op::IntentsSwap(intents_swap())]
+            ),
+            None,
+            crate::tests::rev(id)
         ))),
         E_ORDER_OPS
     );
@@ -962,7 +1013,12 @@ fn relayer_can_never_fund_1click() {
         vec![a("dclv2.ref-labs.near")],
     );
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c2.execute_order(id2, vec![Op::IntentsSwap(intents_swap())]))),
+        panics(std::panic::AssertUnwindSafe(|| c2.execute_order(
+            id2,
+            crate::tests::out_regs(&c2, Some(id2.0), vec![Op::IntentsSwap(intents_swap())]),
+            None,
+            crate::tests::rev(id2)
+        ))),
         E_ORDER_OPS
     );
     // a continuation can't carry one either
@@ -971,15 +1027,24 @@ fn relayer_can_never_fund_1click() {
     let cid = new_cont(rid);
     ctx_at(me().as_str(), Some(relayer_pk()), T0 + 4, 100);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(
-            || c2.execute_order(U64(cid), vec![Op::IntentsSwap(intents_swap())])
-        )),
+        panics(std::panic::AssertUnwindSafe(|| c2.execute_order(
+            U64(cid),
+            crate::tests::out_regs(&c2, Some(cid), vec![Op::IntentsSwap(intents_swap())]),
+            None,
+            crate::tests::rev(U64(cid))
+        ))),
         E_ORDER_OPS
     );
     assert_eq!(
         panics(std::panic::AssertUnwindSafe(|| c2.execute_order(
             U64(cid),
-            vec![Op::IntentsPull(pull(q(), 1000)), Op::IntentsSwap(intents_swap())]
+            crate::tests::out_regs(
+                &c2,
+                Some(cid),
+                vec![Op::IntentsPull(pull(q(), 1000)), Op::IntentsSwap(intents_swap())]
+            ),
+            None,
+            crate::tests::rev(U64(cid))
         ))),
         E_ORDER_OPS
     );
@@ -989,6 +1054,58 @@ fn relayer_can_never_fund_1click() {
         panics(std::panic::AssertUnwindSafe(|| exec(&mut c2, vec![Op::IntentsPull(pull(q(), 1))], "p"))),
         "E_BAD_OP"
     );
+}
+
+/// C70-83 guard (not a red: passes on 4d1b41f15 too): a continuation leaves no remainder for the dust floor to
+/// measure. Its leg 2 filling part (used 400 of the 1,000 Q pulled) ends the route Held (`route_held{reason:
+/// leg2_failed}`), its continuation's fire record goes with it, and the next fire finds no order (E_NO_ORDER):
+/// nothing stays orderable, so nothing can loop. The only reduce site is an order settle's (lib.rs settle_fee).
+#[test]
+fn c70_83_continuation_partial_ends_held_no_remainder() {
+    let mut c = with_relayer();
+    let rid = "buy-dust";
+    save_route(rid, &route(RouteKind::IntentsBuy)).unwrap();
+    escrow_add(NEAR / 100);
+    let cid = new_cont(rid);
+    let swap = Op::FtTransferCall {
+        token: q(),
+        receiver_id: a("dclv2.ref-labs.near"),
+        amount: U128(1000),
+        msg: dcl(&["zec.omft.near|jensen.near|10000"], "jensen.near", 50),
+        gas: U64(80 * TGAS),
+    };
+    let fire = |c: &mut TradingAccount| {
+        c.execute_order(
+            U64(cid),
+            crate::tests::out_regs(c, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), swap.clone()]),
+            None,
+            crate::tests::rev(U64(cid)),
+        )
+    };
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 1, 100);
+    fire(&mut c);
+    assert_ne!(crate::fires::Rf::load(cid), crate::fires::Rf::default(), "the relayer fire is recorded");
+    cb_ctx(vec![ok_u(1000)], 101);
+    let leg = ChainLeg::FtTransferCall {
+        token: q(),
+        receiver_id: a("dclv2.ref-labs.near"),
+        amount: U128(1000),
+        msg: dcl(&["zec.omft.near|jensen.near|10000"], "jensen.near", 50),
+        gas: U64(80 * TGAS),
+    };
+    c.on_cont_pulled(rid.into(), pull(q(), 1000), Some(leg.clone()), None, None, None, None);
+    // leg 2 used 400 of 1,000: a partial
+    cb_ctx(vec![ok_u(400)], 102);
+    c.on_cont_swapped(rid.into(), U128(1000), leg, None, None);
+    let r = c.get_route(rid.into()).unwrap();
+    assert_eq!((r.state, r.spent.0), (RouteState::Held, 400));
+    assert_eq!(
+        crate::fires::Rf::load(cid),
+        crate::fires::Rf::default(),
+        "the fire record goes with the route"
+    );
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 3, 103);
+    assert_eq!(panics(std::panic::AssertUnwindSafe(|| fire(&mut c))), "E_NO_ORDER");
 }
 
 #[test]
@@ -1017,9 +1134,12 @@ fn continuation_relayer_pull_swap_then_pending_then_done() {
     };
     let mut c1 = c;
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(
-            || c1.execute_order(U64(cid), vec![Op::IntentsPull(pull(q(), 1000)), bad_dex.clone()])
-        )),
+        panics(std::panic::AssertUnwindSafe(|| c1.execute_order(
+            U64(cid),
+            crate::tests::out_regs(&c1, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), bad_dex.clone()]),
+            None,
+            crate::tests::rev(U64(cid))
+        ))),
         E_ORDER_MISMATCH
     );
     let low = Op::FtTransferCall {
@@ -1030,28 +1150,42 @@ fn continuation_relayer_pull_swap_then_pending_then_done() {
         gas: U64(80 * TGAS),
     };
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(
-            || c1.execute_order(U64(cid), vec![Op::IntentsPull(pull(q(), 1000)), low.clone()])
-        )),
+        panics(std::panic::AssertUnwindSafe(|| c1.execute_order(
+            U64(cid),
+            crate::tests::out_regs(&c1, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), low.clone()]),
+            None,
+            crate::tests::rev(U64(cid))
+        ))),
         "E_ORDER_MIN_OUT"
     );
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(
-            || c1.execute_order(U64(cid), vec![Op::IntentsPull(pull(q(), 999)), swap.clone()])
-        )),
+        panics(std::panic::AssertUnwindSafe(|| c1.execute_order(
+            U64(cid),
+            crate::tests::out_regs(&c1, Some(cid), vec![Op::IntentsPull(pull(q(), 999)), swap.clone()]),
+            None,
+            crate::tests::rev(U64(cid))
+        ))),
         E_ORDER_MISMATCH
     );
     // the stored terms: pull + swap
-    c1.execute_order(U64(cid), vec![Op::IntentsPull(pull(q(), 1000)), swap.clone()]);
+    c1.execute_order(
+        U64(cid),
+        crate::tests::out_regs(&c1, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), swap.clone()]),
+        None,
+        crate::tests::rev(U64(cid)),
+    );
     let rs = get_created_receipts();
     assert!(rs.iter().any(|r| r.receiver_id == a("intents.near")));
     assert_eq!(c1.get_q_lock(q()).map(|x| x.0), Some(rid.to_string()));
     // a second fire while in flight
     ctx_at(me().as_str(), None, T0 + 2, 100);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(
-            || c1.execute_order(U64(cid), vec![Op::IntentsPull(pull(q(), 1000)), swap.clone()])
-        )),
+        panics(std::panic::AssertUnwindSafe(|| c1.execute_order(
+            U64(cid),
+            crate::tests::out_regs(&c1, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), swap.clone()]),
+            None,
+            crate::tests::rev(U64(cid))
+        ))),
         "E_ORDER_PENDING"
     );
     // pull ok (intents returns the amount withdrawn) -> escrowed fee paid, swap scheduled
@@ -1063,21 +1197,24 @@ fn continuation_relayer_pull_swap_then_pending_then_done() {
         msg: dcl(&["zec.omft.near|jensen.near|10000"], "jensen.near", 50),
         gas: U64(80 * TGAS),
     };
-    c1.on_cont_pulled(rid.into(), pull(q(), 1000), Some(leg.clone()));
+    c1.on_cont_pulled(rid.into(), pull(q(), 1000), Some(leg.clone()), None, None, None, None);
     assert_eq!(escrow_total(), 0);
     assert!(get_created_receipts().iter().any(|r| r.receiver_id == a("fees.near")));
     // swap ok -> Done, unlocked
     cb_ctx(vec![ok_u(1000)], 102);
-    c1.on_cont_swapped(rid.into(), U128(1000), leg);
+    c1.on_cont_swapped(rid.into(), U128(1000), leg, None, None);
     let r = c1.get_route(rid.into()).unwrap();
     assert_eq!((r.state, r.credited.0, r.spent.0), (RouteState::Done, 1000, 1000));
     assert!(c1.get_q_lock(q()).is_none());
     // Done routes can't be fired again
     ctx_at(me().as_str(), Some(relayer_pk()), T0 + 3, 102);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(
-            || c1.execute_order(U64(cid), vec![Op::IntentsPull(pull(q(), 1000)), swap.clone()])
-        )),
+        panics(std::panic::AssertUnwindSafe(|| c1.execute_order(
+            U64(cid),
+            crate::tests::out_regs(&c1, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), swap.clone()]),
+            None,
+            crate::tests::rev(U64(cid))
+        ))),
         "E_NO_ORDER"
     );
 }
@@ -1096,17 +1233,27 @@ fn continuation_failed_pull_keeps_route_and_unlocks() {
         msg: dcl(&["zec.omft.near|jensen.near|10000"], "jensen.near", 50),
         gas: U64(80 * TGAS),
     };
-    c.execute_order(U64(cid), vec![Op::IntentsPull(pull(q(), 1000)), swap]);
+    c.execute_order(
+        U64(cid),
+        crate::tests::out_regs(&c, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), swap]),
+        None,
+        crate::tests::rev(U64(cid)),
+    );
     cb_ctx(vec![PromiseResult::Failed], 101);
-    c.on_cont_pulled(rid.into(), pull(q(), 1000), None);
+    c.on_cont_pulled(rid.into(), pull(q(), 1000), None, None, None, None, None);
     let r = c.get_route(rid.into()).unwrap();
     assert_eq!((r.state, r.pending, r.credited.0), (RouteState::Funded, false, 0));
     assert!(c.get_q_lock(q()).is_none());
     // after the deadline: pull-to-hold only
     ctx_at(me().as_str(), Some(relayer_pk()), T0 + 601 * NS_PER_SEC, 102);
-    c.execute_order(U64(cid), vec![Op::IntentsPull(pull(q(), 1000))]);
+    c.execute_order(
+        U64(cid),
+        crate::tests::out_regs(&c, Some(cid), vec![Op::IntentsPull(pull(q(), 1000))]),
+        None,
+        crate::tests::rev(U64(cid)),
+    );
     cb_ctx(vec![ok_u(1000)], 103);
-    c.on_cont_pulled(rid.into(), pull(q(), 1000), None);
+    c.on_cont_pulled(rid.into(), pull(q(), 1000), None, None, None, None, None);
     let r = c.get_route(rid.into()).unwrap();
     assert_eq!((r.state, r.credited.0), (RouteState::Held, 1000));
     assert!(c.get_q_lock(q()).is_none());
@@ -1115,11 +1262,12 @@ fn continuation_failed_pull_keeps_route_and_unlocks() {
 #[test]
 fn intents_swap_device_execute_funds_and_escrows() {
     let mut c = account();
-    // unsigned by a configured key -> E_ONECLICK_UNSET / E_QUOTE_SIG, nothing written
+    // unsigned by a configured key -> E_QUOTE_SIG, nothing written (v1.6.1: with no owner config
+    // the compiled-in 1Click key is checked, was E_ONECLICK_UNSET)
     ctx_at(me().as_str(), None, T0 + 1, 100);
     assert_eq!(
         panics(std::panic::AssertUnwindSafe(|| exec(&mut c, vec![Op::IntentsSwap(intents_swap())], "i0"))),
-        "E_ONECLICK_UNSET"
+        "E_QUOTE_SIG"
     );
     let sk = SigningKey::from_bytes(&[7u8; 32]);
     let pk = format!("ed25519:{}", near_sdk::bs58::encode(sk.verifying_key().to_bytes()).into_string());
@@ -1224,14 +1372,31 @@ fn chain_order_place_with_via_and_fire() {
         gas: U64(80 * TGAS),
     }];
     let mut c2 = c;
-    assert_eq!(panics(std::panic::AssertUnwindSafe(|| c2.execute_order(id, plain.clone()))), E_ORDER_OPS);
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| c2.execute_order(
+            id,
+            crate::tests::out_regs(&c2, Some(id.0), plain.clone()),
+            None,
+            crate::tests::rev(id)
+        ))),
+        E_ORDER_OPS
+    );
     // min_final below the order's floor
     let mut low = chain(100, 110, 50);
     low.min_final = U128(49);
     low.leg2 = leg2(49);
     // (order floor 50) -> E_ORDER_MIN_OUT; the stored legs fire
     let r = panics(std::panic::AssertUnwindSafe(|| {
-        c2.execute_order(id, vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(low.clone()))])
+        c2.execute_order(
+            id,
+            crate::tests::out_regs(
+                &c2,
+                Some(id.0),
+                vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(low.clone()))],
+            ),
+            None,
+            crate::tests::rev(id),
+        )
     }));
     assert_eq!(r, "E_ORDER_MIN_OUT");
     // (a mocked panic keeps `pending`: a fresh order for the good fire)
@@ -1247,10 +1412,36 @@ fn chain_order_place_with_via_and_fire() {
         vec![a("v2.ref-finance.near"), a("dclv2.ref-labs.near")],
     );
     ctx_at(me().as_str(), Some(relayer_pk()), T0 + 4, 100);
+    // v1.7 (WP1, X-25): a relayer Chain fire may register its Q
     c2.execute_order(
         id2,
-        vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(chain(100, 110, 50)))],
+        crate::tests::out_regs(
+            &c2,
+            Some(id2.0),
+            vec![
+                Op::StorageDeposit { token: q(), amount: U128(1_250_000_000_000_000_000_000) },
+                Op::NearDeposit { amount: U128(NEAR) },
+                Op::Chain(Box::new(chain(100, 110, 50))),
+            ],
+        ),
+        None,
+        crate::tests::rev(id2),
     );
+    let (n_checks, gate): (u64, crate::DclGate) = get_created_receipts()
+        .iter()
+        .filter(|r| r.receiver_id == me())
+        .flat_map(|r| r.actions.iter())
+        .find_map(|x| match x {
+            MockAction::FunctionCallWeight { method_name, args, .. }
+                if method_name == b"on_dcl_storage_checked" =>
+            {
+                near_sdk::borsh::from_slice(args).ok()
+            }
+            _ => None,
+        })
+        .expect("DCL storage check scheduled");
+    cb_ctx(vec![PromiseResult::Successful(br#"{"total":"1"}"#.to_vec())], 101);
+    c2.on_dcl_storage_checked(n_checks, gate);
     assert_eq!(c2.get_q_lock(q()).map(|x| x.0), Some(format!("order:{}", id2.0)));
     // cancel removes the stored legs
     ctx_at(me().as_str(), None, T0 + 5, 100);
@@ -1266,7 +1457,7 @@ fn input_ctx(args: &Value, now: u64) {
         .account_balance(NearToken::from_yoctonear(10 * NEAR))
         .block_timestamp(now)
         .storage_usage(STORAGE_BYTES)
-        .prepaid_gas(Gas::from_tgas(300))
+        .prepaid_gas(Gas::from_tgas(crate::tests::MOCK_PREPAID_TGAS))
         .build();
     vc.input = args.to_string().into_bytes().into();
     testing_env!(vc);
@@ -1355,7 +1546,8 @@ fn shards_legs_rules() {
     c.leg2 = shards_buy_leg(0, 0, 50);
     assert_eq!(check(&c), Err("E_BAD_OP"));
     let mut c = chain(100, 110, 50);
-    c.leg2 = shards_buy_leg(0, 50, crate::MAX_SWAP_GAS_SHARDS_BUY + 1);
+    // v1.7 (WP3): the family ceiling (250) in the Chain; the venue's setting binds at the dispatch
+    c.leg2 = shards_buy_leg(0, 50, 251);
     assert_eq!(check(&c), Err("E_GAS"));
     let mut c = chain(100, 110, 50);
     c.leg2 = shards_buy_leg(0, 50, crate::MIN_SWAP_GAS - 1);
@@ -1456,7 +1648,7 @@ mod review_v160 {
                 .block_timestamp(now)
                 .block_height(height)
                 .storage_usage(STORAGE_BYTES)
-                .prepaid_gas(Gas::from_tgas(300))
+                .prepaid_gas(Gas::from_tgas(crate::tests::MOCK_PREPAID_TGAS))
                 .build(),
             near_sdk::test_vm_config(),
             near_sdk::RuntimeFeesConfig::test(),
@@ -1501,7 +1693,16 @@ mod review_v160 {
             let id = place_chain_order(c, via_json(100, 110), T0 + 1);
             ctx_at(me().as_str(), Some(relayer_pk()), T0 + 2, 100);
             panics(std::panic::AssertUnwindSafe(|| {
-                c.execute_order(id, vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(ch))])
+                c.execute_order(
+                    id,
+                    crate::tests::out_regs(
+                        c,
+                        Some(id.0),
+                        vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(ch))],
+                    ),
+                    None,
+                    crate::tests::rev(id),
+                )
             }))
         };
         // the PoC fire: min_mid = 1, leg-1 bound 1, max_mid = u128::MAX / 2
@@ -1523,8 +1724,29 @@ mod review_v160 {
         ctx_at(me().as_str(), Some(relayer_pk()), T0 + 3, 100);
         c.execute_order(
             id,
-            vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(chain(100, 110, 50)))],
+            crate::tests::out_regs(
+                &c,
+                Some(id.0),
+                vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(chain(100, 110, 50)))],
+            ),
+            None,
+            crate::tests::rev(id),
         );
+        let (n_checks, gate): (u64, crate::DclGate) = get_created_receipts()
+            .iter()
+            .filter(|r| r.receiver_id == me())
+            .flat_map(|r| r.actions.iter())
+            .find_map(|x| match x {
+                MockAction::FunctionCallWeight { method_name, args, .. }
+                    if method_name == b"on_dcl_storage_checked" =>
+                {
+                    near_sdk::borsh::from_slice(args).ok()
+                }
+                _ => None,
+            })
+            .expect("DCL storage check scheduled");
+        cb_ctx(vec![PromiseResult::Successful(br#"{"total":"1"}"#.to_vec())], 101);
+        c.on_dcl_storage_checked(n_checks, gate);
         assert_eq!(c.get_q_lock(q()).map(|x| x.0), Some(format!("order:{}", id.0)));
     }
 
@@ -1663,7 +1885,7 @@ mod review_v160 {
     }
 
     /// V16-05 (Medium): held routes take no slot: after 16 (and more) held Chains an IntentsSwap
-    /// still runs. The held listing is capped (oldest unlisted, still readable).
+    /// still runs. The held listing is capped (oldest unlisted, its record freed).
     #[test]
     fn r05_held_routes_do_not_brick_intents_swap() {
         let mut c = account();
@@ -1695,7 +1917,7 @@ mod review_v160 {
         let idx = route_index();
         assert_eq!(idx.len(), MAX_OPEN_ROUTES + MAX_HELD_LISTED);
         assert!(!idx.contains(&"held0".to_string()), "oldest held unlisted");
-        assert!(load_route("held0").is_some(), "its record stays readable");
+        assert!(load_route("held0").is_none(), "its record is freed (B5, CTO ruling 2)");
         // an in-flight route that ends frees its slot
         let mut done = route(RouteKind::IntentsBuy);
         done.state = RouteState::Done;
@@ -1709,7 +1931,12 @@ mod review_v160 {
         crate::save_route_spend(rid, c.day.start_ns, NEAR, NEAR / 100);
         let cid = new_cont(rid);
         ctx_at(me().as_str(), None, now, 100);
-        c.execute_order(U64(cid), ops);
+        c.execute_order(
+            U64(cid),
+            crate::tests::out_regs(c, Some(cid), ops),
+            None,
+            crate::tests::rev(U64(cid)),
+        );
         cid
     }
 
@@ -1734,7 +1961,7 @@ mod review_v160 {
             gas: U64(80 * TGAS),
         };
         cb_ctx(vec![PromiseResult::Successful(b"\"0\"".to_vec())], 101);
-        c.on_cont_pulled("buy-zero".into(), pull(q(), 1000), Some(leg));
+        c.on_cont_pulled("buy-zero".into(), pull(q(), 1000), Some(leg), None, None, None, None);
         assert_eq!(escrow_total(), NEAR / 100, "escrow kept");
         assert!(!fee_paid());
         let r = c.get_route("buy-zero".into()).unwrap();
@@ -1764,7 +1991,7 @@ mod review_v160 {
             gas: U64(80 * TGAS),
         };
         cb_ctx(vec![ok_u(400)], 101);
-        c.on_cont_pulled("buy-part".into(), pull(q(), 1000), Some(leg));
+        c.on_cont_pulled("buy-part".into(), pull(q(), 1000), Some(leg), None, None, None, None);
         assert_eq!(c.get_route("buy-part".into()).unwrap().credited.0, 400);
         let rs = get_created_receipts();
         let t = rs.iter().find(|x| x.receiver_id == q()).expect("leg 2");
@@ -1792,9 +2019,12 @@ mod review_v160 {
         let min = NEAR - NEAR / 100; // slippage 100 bps
         for x in [1, min - 1] {
             assert_eq!(
-                panics(std::panic::AssertUnwindSafe(
-                    || c.execute_order(U64(cid), vec![Op::IntentsPull(pull(wrap(), x))])
-                )),
+                panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+                    U64(cid),
+                    crate::tests::out_regs(&c, Some(cid), vec![Op::IntentsPull(pull(wrap(), x))]),
+                    None,
+                    crate::tests::rev(U64(cid))
+                ))),
                 E_ORDER_OPS
             );
         }
@@ -1819,7 +2049,12 @@ mod review_v160 {
         let mut c = account();
         let (cid, t) = refund_setup(&mut c, "rq");
         ctx_at(me().as_str(), None, t, 100);
-        c.execute_order(U64(cid), vec![Op::IntentsPull(pull(wrap(), NEAR))]);
+        c.execute_order(
+            U64(cid),
+            crate::tests::out_regs(&c, Some(cid), vec![Op::IntentsPull(pull(wrap(), NEAR))]),
+            None,
+            crate::tests::rev(U64(cid)),
+        );
         let rs = get_created_receipts();
         let v = rs.iter().find(|x| x.receiver_id == a("intents.near")).unwrap();
         match &v.actions[0] {
@@ -1831,7 +2066,7 @@ mod review_v160 {
             x => panic!("{x:?}"),
         }
         cb_at(vec![ok_u(990)], 101, t + 10, 10 * NEAR);
-        c.on_cont_refund_check("rq".into(), pull(wrap(), NEAR));
+        c.on_cont_refund_check("rq".into(), pull(wrap(), NEAR), None, None, None);
         let r = c.get_route("rq".into()).unwrap();
         assert_eq!((r.state, r.pending), (RouteState::Funded, false));
         assert!(get_created_receipts().iter().all(|x| x.receiver_id != a("intents.near")), "no pull");
@@ -1853,7 +2088,7 @@ mod review_v160 {
             amount: U128(1000),
             min_out: U128(100),
             max_out: None,
-            gas: U64(165 * TGAS),
+            gas: U64(crate::tests::KEL_SELL_TGAS * TGAS),
             setup: false,
         };
         // the PoC Chain (Kelytra sell, q = wNEAR)
@@ -1874,7 +2109,7 @@ mod review_v160 {
         assert_eq!(check_chain(&e, &poc, false, None).err(), Some(E_CHAIN_LEG));
         // the leg itself, whatever q
         assert_eq!(leg_info(&e, &ChainLeg::CurveSell(kel.clone()), false).err(), Some(E_CHAIN_LEG));
-        let kel_buy = venues::CurveTrade { gas: U64(175 * TGAS), ..kel }; // Kelytra buy floor
+        let kel_buy = venues::CurveTrade { gas: U64(crate::tests::KEL_BUY_TGAS * TGAS), ..kel }; // Kelytra buy floor
         assert_eq!(leg_info(&e, &ChainLeg::CurveBuy(kel_buy), false).err(), Some(E_CHAIN_LEG));
         // a Nearrr buy (tax view -> buy chain)
         let nearrr = venues::CurveTrade {
@@ -1884,7 +2119,7 @@ mod review_v160 {
             amount: U128(NEAR),
             min_out: U128(100),
             max_out: None,
-            gas: U64(220 * TGAS), // V16-02: the chain declares 216
+            gas: U64(NEARRR_BUY_GAS), // V16-02: the chain declares 216; 1.7.0 its plan (E_GAS first)
             setup: false,
         };
         assert_eq!(leg_info(&e, &ChainLeg::CurveBuy(nearrr), false).err(), Some(E_CHAIN_LEG));
@@ -1901,7 +2136,10 @@ mod review_v160 {
         assert_eq!(check_via_venues(&v, &al), Err(E_CHAIN_LEG));
         let mut s = intents_swap();
         s.cont.dexes = vec![a("exchange.kelytradevs.near")];
-        assert_eq!(super::super::exec::check_intents_swap(&e, &s, false).err(), Some(E_CHAIN_LEG));
+        assert_eq!(
+            super::super::exec::check_intents_swap(&e, &s, false, 75 * 3_600 * 1_000_000_000).err(),
+            Some(E_CHAIN_LEG)
+        );
     }
 
     // V16-07 / V16-08: need the lib.rs review-fix hunks (docs/venues-hooks.md "Review fixes (V16-xx)")
@@ -1913,15 +2151,20 @@ mod review_v160 {
         c.day.spent_yocto = 5 * NEAR;
         let (cid, t) = refund_setup(&mut c, "rp");
         ctx_at(me().as_str(), None, t, 100);
-        c.execute_order(U64(cid), vec![Op::IntentsPull(pull(wrap(), NEAR))]);
+        c.execute_order(
+            U64(cid),
+            crate::tests::out_regs(&c, Some(cid), vec![Op::IntentsPull(pull(wrap(), NEAR))]),
+            None,
+            crate::tests::rev(U64(cid)),
+        );
         cb_at(vec![ok_u(0)], 101, t + 10, 10 * NEAR);
-        c.on_cont_refund_check("rp".into(), pull(wrap(), NEAR));
+        c.on_cont_refund_check("rp".into(), pull(wrap(), NEAR), None, None, None);
         assert!(get_created_receipts().iter().any(|x| x.receiver_id == a("intents.near")), "pull sent");
         // intents returns 99.5% of the funded amount
         let back = NEAR - NEAR / 200;
         cb_at(vec![ok_u(back)], 102, t + 20, 10 * NEAR);
         let spent = c.day.spent_yocto;
-        c.on_cont_pulled("rp".into(), pull(wrap(), NEAR), None);
+        c.on_cont_pulled("rp".into(), pull(wrap(), NEAR), None, None, None, None, None);
         assert_eq!(c.get_route("rp".into()).unwrap().state, RouteState::Refunded);
         assert_eq!(escrow_total(), 0);
         let kept_fee = NEAR / 100 - crate::policy::mul_div(NEAR / 100, back, NEAR);
@@ -1975,6 +2218,521 @@ mod review_v160 {
     }
 }
 
+// ======================= queue-contract WP5b: the Held index `rh` =======================
+// The Held cap reads the listed Held ids from `rh` and loads no route (1.6.0 and 83446f4d8 loaded every listed route,
+// ~0.087 TGas each, inside on_chain_settled / on_cont_pulled). `rh` is read raw here, so these rows also run against
+// that code: there `rh` is never written, and the equality with the full scan (the old count) fails.
+mod wp5b_held_index {
+    use super::*;
+
+    fn rh() -> Vec<String> {
+        env::storage_read(b"rh").map(|b| near_sdk::borsh::from_slice(&b).unwrap()).unwrap_or_default()
+    }
+
+    /// The oracle: the old cap's own count, every listed route loaded, in `ri` order.
+    fn held_scan() -> Vec<String> {
+        route_index()
+            .into_iter()
+            .filter(|id| load_route(id).is_some_and(|r| r.state == RouteState::Held))
+            .collect()
+    }
+
+    fn check(step: &str) {
+        assert_eq!(rh(), held_scan(), "{step}");
+        assert!(rh().len() <= MAX_HELD_LISTED, "{step}");
+    }
+
+    fn held() -> Route {
+        Route { state: RouteState::Held, ..route(RouteKind::Chain) }
+    }
+
+    fn unlisted() -> Vec<String> {
+        get_logs().into_iter().filter(|l| l.contains("\"route_unlisted\"")).collect()
+    }
+
+    #[test]
+    fn rh_equals_the_listed_held_routes_across_add_leave_cap_expire_migrate() {
+        let _c = account();
+        for i in 0..4 {
+            save_route(&format!("f{i}"), &route(RouteKind::IntentsBuy)).unwrap();
+        }
+        check("funded only");
+        save_route("h0", &held()).unwrap();
+        check("add");
+        // a route listed before goes Held at its `ri` place: before h0
+        save_route("f1", &held()).unwrap();
+        check("funded -> held");
+        assert_eq!(rh(), vec!["f1".to_string(), "h0".to_string()]);
+        save_route("h0", &held()).unwrap();
+        check("held -> held");
+        save_route("f1", &Route { state: RouteState::Pulled, ..route(RouteKind::Chain) }).unwrap();
+        check("held -> pulled");
+        save_route("h0", &Route { state: RouteState::Done, ..held() }).unwrap();
+        check("held -> done (unlisted)");
+        for i in 1..=(MAX_HELD_LISTED + 8) {
+            save_route(&format!("h{i}"), &held()).unwrap();
+            check(&format!("cap h{i}"));
+        }
+        assert_eq!(rh().len(), MAX_HELD_LISTED);
+        // the oldest listed route goes Held at the full cap: it stays, the oldest other one is unlisted
+        save_route("f1", &held()).unwrap();
+        check("cap, an older route");
+        assert_eq!(rh()[0], "f1");
+        // an unlisted Held route that ends: nothing to drop
+        save_route("h1", &Route { state: RouteState::Refunded, ..held() }).unwrap();
+        check("unlisted held -> refunded");
+        // expiry closes the Funded routes (f0, f2, f3) only
+        ctx_at("tt.near", None, T0 + 900 * NS_PER_SEC + 25 * 3_600 * NS_PER_SEC, 200);
+        expire_routes(&a("fees.near"), 32, 0);
+        check("expire");
+        assert_eq!(route_index(), held_scan(), "only Held left listed");
+        // a 1.6.0 account keeps no `rh`: migrate builds it from the listed routes, in `ri` order
+        let want = held_scan();
+        env::storage_remove(b"rh");
+        migrate_routes();
+        check("migrate");
+        assert_eq!(rh(), want);
+        // a stale `rh` (a reinstall) is rebuilt exactly
+        env::storage_write(b"rh", &near_sdk::borsh::to_vec(&vec!["gone".to_string()]).unwrap());
+        migrate_routes();
+        check("migrate, stale");
+        // none Held left: `rh` is removed
+        for id in route_index() {
+            save_route(&id, &Route { state: RouteState::Done, ..held() }).unwrap();
+        }
+        check("all done");
+        assert!(!env::storage_has_key(b"rh"));
+    }
+
+    /// B5 (CTO ruling 2, 27 Nov): the 33rd Held save unlists the oldest and frees its record; `route_unlisted`
+    /// carries its q and amount (credited - spent, as its `route_held` said), so the event is where it is read.
+    #[test]
+    fn the_33rd_held_save_unlists_and_frees_the_oldest_with_its_q_and_amount() {
+        let _c = account();
+        save_route("h0", &Route { credited: U128(700), spent: U128(200), ..held() }).unwrap();
+        for i in 1..MAX_HELD_LISTED {
+            save_route(&format!("h{i}"), &held()).unwrap();
+        }
+        assert!(unlisted().is_empty());
+        let rec = [b"rt".as_slice(), b"h0"].concat();
+        let bytes = (rec.len() + env::storage_read(&rec).unwrap().len() + 40) as u64;
+        let before = env::storage_usage();
+        save_route(&format!("h{MAX_HELD_LISTED}"), &held()).unwrap();
+        assert_eq!(
+            unlisted(),
+            vec![
+                r#"EVENT_JSON:{"standard":"nttrade","version":"1","event":"route_unlisted","data":{"id":"h0","q":"zec.omft.near","amount":"500"}}"#
+            ]
+        );
+        assert!(!route_index().contains(&"h0".to_string()));
+        assert!(load_route("h0").is_none() && !env::storage_has_key(&rec), "its record is freed");
+        // the new record (as big as h0's at these ids) in, h0's out: `ri` and `rh` the same length
+        let new = [b"rt".as_slice(), format!("h{MAX_HELD_LISTED}").as_bytes()].concat();
+        let added = (new.len() + env::storage_read(&new).unwrap().len() + 40) as u64;
+        let id_gap = 2 * (format!("h{MAX_HELD_LISTED}").len() - 2) as u64;
+        assert_eq!(env::storage_usage(), before + added + id_gap - bytes, "h0's bytes freed");
+        assert_eq!(rh(), (1..=MAX_HELD_LISTED).map(|i| format!("h{i}")).collect::<Vec<_>>());
+    }
+
+    /// The max-input fill's 64 Funded routes listed, each record unreadable: loading any of them fails E_STATE
+    /// (F2), so a Held save that completes (up to and past the cap) loaded none.
+    #[test]
+    fn a_held_save_with_64_funded_listed_loads_no_route() {
+        let _c = account();
+        let mut idx: Vec<String> = (0..64).map(|i| format!("f{i}")).collect();
+        env::storage_write(b"ri", &near_sdk::borsh::to_vec(&idx).unwrap());
+        for id in &idx {
+            env::storage_write(&[b"rt".as_slice(), id.as_bytes()].concat(), &[0xff]);
+        }
+        for i in 0..=MAX_HELD_LISTED {
+            save_route(&format!("h{i}"), &held()).unwrap();
+        }
+        idx.extend((1..=MAX_HELD_LISTED).map(|i| format!("h{i}")));
+        assert_eq!(route_index(), idx);
+        assert_eq!(rh(), (1..=MAX_HELD_LISTED).map(|i| format!("h{i}")).collect::<Vec<_>>());
+        assert_eq!(unlisted().len(), 1);
+    }
+}
+
+// ======================= queue-contract WP5b: the in-flight index `rp` =======================
+// `in_flight_count` counts the 16 slots from `rp` (K_ROUTE_FLIGHT) and loads no route: at 1798301c9 it loaded every
+// listed route (~0.087 TGas each, 96 at the code's bound) inside on_chain_measured (`route_slot_free`) and
+// on_chain_funded (a new Funded route's `save_route`). Both indexes are read raw here (`rp` = borsh
+// Vec<(String, u64, Option<u64>)>) and every other symbol exists at 1798301c9, so this row runs there too: `rp` is
+// never written, and the first listed Funded / Pulled save fails `rp` against the scan (`rh` and the count hold).
+mod wp5b_flight_index {
+    use super::*;
+
+    type Entry = (String, u64, Option<u64>);
+    type Stats = [usize; 8];
+    const STAT: [&str; 8] = [
+        "E_ROUTES_FULL at 16 in flight",
+        "a time-expiry close",
+        "a strand close",
+        "a Held-cap unlist",
+        "a partial sweep batch",
+        "a migrate of an old-layout record",
+        "a pending set",
+        "a time or height boundary",
+    ];
+    /// `listing_room`'s ceiling (`max_listed_routes` 64): a save that would take a 65th listed Funded / Pulled route
+    /// is skipped, as the callers refuse a new route past it (E_ROUTES_FULL before `save_route`); Held routes are
+    /// capped on their own (MAX_HELD_LISTED), so `ri` stays within the code's 64 + 32, under MIGRATE_ROUTE_READS.
+    const LISTED: usize = 64;
+    /// Expired as `abandon_reserving` saves it (the owner's force pull, chain/exec.rs:1673-1675)
+    const STATES: [RouteState; 8] = [
+        RouteState::Funded,
+        RouteState::Funded,
+        RouteState::Pulled,
+        RouteState::Held,
+        RouteState::Held,
+        RouteState::Done,
+        RouteState::Refunded,
+        RouteState::Expired,
+    ];
+    const KINDS: [RouteKind; 3] = [RouteKind::IntentsBuy, RouteKind::IntentsSell, RouteKind::Chain];
+
+    /// `ctx_at` with room in `storage_usage`: the mocked VM subtracts an overwritten value's length from it, and
+    /// `ctx_at`'s 1,000 B is less than `rp` at 64 entries (~1.5 kB) or `ri` at 96.
+    fn at(now: u64, height: u64) {
+        testing_env!(VMContextBuilder::new()
+            .current_account_id(me())
+            .predecessor_account_id(a("tt.near"))
+            .signer_account_id(a("tt.near"))
+            .account_balance(NearToken::from_yoctonear(1_000 * NEAR))
+            .block_timestamp(now)
+            .block_height(height)
+            .storage_usage(1_000_000)
+            .prepaid_gas(Gas::from_tgas(crate::tests::MOCK_PREPAID_TGAS))
+            .build());
+    }
+
+    fn raw(k: &[u8]) -> Option<Vec<u8>> {
+        env::storage_read(k)
+    }
+
+    fn rp() -> Vec<Entry> {
+        raw(b"rp").map(|b| near_sdk::borsh::from_slice(&b).unwrap()).unwrap_or_default()
+    }
+
+    fn rh() -> Vec<String> {
+        raw(b"rh").map(|b| near_sdk::borsh::from_slice(&b).unwrap()).unwrap_or_default()
+    }
+
+    fn flying(r: &Route) -> bool {
+        matches!(r.state, RouteState::Funded | RouteState::Pulled)
+    }
+
+    fn listed() -> Vec<(String, Route)> {
+        route_index().into_iter().filter_map(|id| load_route(&id).map(|r| (id, r))).collect()
+    }
+
+    /// The oracle, a full scan of `ri` (every listed route loaded, as the old count did): the listed Held ids, the
+    /// listed in-flight entries as the CTO's terms define them (until: `expires_at` for a Funded route not pending,
+    /// u64::MAX while pending or Pulled; the fire's height while pending), and the old count,
+    /// `in_flight(r.state) && !r.expired(now)`.
+    fn scan() -> (Vec<String>, Vec<Entry>, usize) {
+        let now = env::block_timestamp();
+        let (mut held, mut fl, mut count) = (vec![], vec![], 0);
+        for (id, r) in listed() {
+            if r.state == RouteState::Held {
+                held.push(id);
+            } else if flying(&r) {
+                let until =
+                    if r.state == RouteState::Funded && !r.pending { r.expires_at() } else { u64::MAX };
+                fl.push((id, until, r.pending.then_some(r.pending_height.0)));
+                count += usize::from(!r.expired(now));
+            }
+        }
+        (held, fl, count)
+    }
+
+    /// After every step: `rh` and `rp` equal the scan, `rp`'s entries still in flight (by the stored fields alone)
+    /// number the old count, and so does `in_flight_count`.
+    fn check(step: &str) {
+        let (held, fl, count) = scan();
+        let (got_h, got_f) = (rh(), rp());
+        assert_eq!(got_h, held, "{step}: rh");
+        assert_eq!(got_f, fl, "{step}: rp");
+        let (now, height) = (env::block_timestamp(), env::block_height());
+        let live = got_f
+            .iter()
+            .filter(|(_, until, ph)| match ph {
+                Some(p) => height < p.saturating_add(STRAND_BLOCKS),
+                None => now <= *until,
+            })
+            .count();
+        assert_eq!(live, count, "{step}: rp's live entries");
+        assert_eq!(in_flight_count(), count, "{step}: in_flight_count");
+        assert!(got_h.len() <= MAX_HELD_LISTED, "{step}: rh past its cap");
+        assert!(route_index().len() <= LISTED + MAX_HELD_LISTED, "{step}: ri past the code's bound");
+    }
+
+    /// `save_route` as its callers reach it, its outcome checked: E_ROUTES_FULL exactly when a route entering flight
+    /// finds the old count at 16, and then nothing written.
+    fn save(id: &str, r: Route, st: &mut Stats) {
+        let now = env::block_timestamp();
+        let is_listed = route_index().iter().any(|x| x == id);
+        let old = if is_listed { load_route(id) } else { None };
+        let was_flying = old.as_ref().is_some_and(flying);
+        if flying(&r) && !was_flying && listed().iter().filter(|(_, o)| flying(o)).count() >= LISTED {
+            return;
+        }
+        let was = old.is_some_and(|o| flying(&o) && !o.expired(now));
+        let full = flying(&r) && !was && scan().2 >= MAX_OPEN_ROUTES;
+        let before = [raw(b"ri"), raw(b"rh"), raw(b"rp")];
+        let got = save_route(id, &r);
+        if full {
+            assert_eq!(got, Err("E_ROUTES_FULL"), "save {id}");
+            assert_eq!(
+                [raw(b"ri"), raw(b"rh"), raw(b"rp")],
+                before,
+                "save {id}: a refused save writes nothing"
+            );
+            st[0] += 1;
+        } else {
+            assert_eq!(got, Ok(()), "save {id} {:?}", r.state);
+        }
+        if get_logs().iter().any(|l| l.contains("\"route_unlisted\"")) {
+            st[3] += 1;
+        }
+        check(&format!("save {id} {:?} pending {}", r.state, r.pending));
+    }
+
+    /// `expire_routes(batch)`: it closes the oldest `batch` of the routes the scan reads as expired.
+    fn sweep(batch: usize, st: &mut Stats) {
+        let now = env::block_timestamp();
+        let expired: Vec<(String, bool)> =
+            listed().into_iter().filter(|(_, r)| r.expired(now)).map(|(id, r)| (id, r.pending)).collect();
+        expire_routes(&a("fees.near"), batch, 0);
+        let after = route_index();
+        let closed: Vec<&(String, bool)> = expired.iter().filter(|(id, _)| !after.contains(id)).collect();
+        assert_eq!(closed.len(), expired.len().min(batch), "sweep {batch}");
+        // W20: candidates from `rp`, oldest listed first: exactly the first of the scan's expired routes in `ri` order
+        assert!(
+            closed.iter().zip(&expired).all(|(c, e)| c.0 == e.0),
+            "sweep {batch}: not the oldest listed first"
+        );
+        st[1] += usize::from(closed.iter().any(|(_, p)| !p));
+        st[2] += usize::from(closed.iter().any(|(_, p)| *p));
+        st[4] += usize::from(expired.len() > batch);
+        check(&format!("sweep {batch}"));
+    }
+
+    /// `migrate_routes` on: 0 the indexes as kept; 1 none (a 1.6.0 account); 2 stale ones (a reinstall after a
+    /// downgrade); 3 one listed record in the pre-9a0dd084 layout (no `pending_height`: rewritten, height 0).
+    fn migrate(variant: u64, pick: u64, st: &mut Stats) {
+        match variant {
+            0 => {}
+            1 => {
+                env::storage_remove(b"rh");
+                env::storage_remove(b"rp");
+            }
+            2 => {
+                env::storage_write(b"rh", &near_sdk::borsh::to_vec(&vec!["gone".to_string()]).unwrap());
+                let stale: Vec<Entry> = vec![("gone".into(), 0, None), ("r00".into(), u64::MAX, Some(1))];
+                env::storage_write(b"rp", &near_sdk::borsh::to_vec(&stale).unwrap());
+            }
+            _ => {
+                let idx = route_index();
+                if !idx.is_empty() {
+                    let id = &idx[(pick % idx.len() as u64) as usize];
+                    let k = [b"rt".as_slice(), id.as_bytes()].concat();
+                    let b = env::storage_read(&k).unwrap();
+                    env::storage_write(&k, &b[..b.len() - 8]);
+                    st[5] += 1;
+                }
+            }
+        }
+        migrate_routes();
+        check(&format!("migrate {variant}"));
+    }
+
+    /// A route of any kind and state, its deadlines up to 4 h (continuation) and 200 h more (quote) ahead, so each
+    /// expiry span (24 h, 168 h) binds sometimes; pending (in flight only) from a fire up to STRAND_BLOCKS + 50 blocks
+    /// ago; a route not pending keeps a random old `pending_height` (a cleared one keeps its fire's).
+    fn rand_route(next: &mut impl FnMut(u64) -> u64, now: u64, height: u64) -> Route {
+        let state = STATES[next(STATES.len() as u64) as usize];
+        let kind = KINDS[next(3) as usize];
+        let pending = matches!(state, RouteState::Funded | RouteState::Pulled) && next(3) == 0;
+        let cont = now + next(4 * 3_600) * NS_PER_SEC;
+        Route {
+            state,
+            pending,
+            pending_height: U64(height.saturating_sub(next(STRAND_BLOCKS + 50))),
+            cont_deadline_ns: U64(cont),
+            quote_deadline_ns: U64(cont + next(200 * 3_600) * NS_PER_SEC),
+            fee_escrow: U128(0),
+            ..route(kind)
+        }
+    }
+
+    /// One seeded sequence of at least `steps` steps on a fresh account; `rh`, `rp` and the count checked after each.
+    fn run(seed: u64, steps: usize, st: &mut Stats) {
+        let _c = account();
+        let (mut now, mut height) = (T0, 100u64);
+        let mut x = seed | 1;
+        let mut next = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let ids: Vec<String> = (0..72).map(|i| format!("r{i:02}")).collect();
+        let mut step = 0;
+        while step < steps {
+            step += 1;
+            at(now, height);
+            match next(100) {
+                // a save of any id in any state (new, re-saved, any transition)
+                0..=29 => {
+                    let id = ids[next(72) as usize].clone();
+                    let r = rand_route(&mut next, now, height);
+                    st[6] += usize::from(r.pending);
+                    save(&id, r, st);
+                }
+                // a listed in-flight route's `pending` set (a fire, at this height) or cleared (its callback)
+                30..=41 => {
+                    let f: Vec<(String, Route)> = listed().into_iter().filter(|(_, r)| flying(r)).collect();
+                    if f.is_empty() {
+                        continue;
+                    }
+                    let (id, mut r) = f[next(f.len() as u64) as usize].clone();
+                    r.pending = !r.pending;
+                    if r.pending {
+                        r.pending_height = U64(height);
+                        st[6] += 1;
+                    }
+                    save(&id, r, st);
+                }
+                // a listed Held route leaves Held (or is saved Held again)
+                42..=51 => {
+                    let h: Vec<(String, Route)> =
+                        listed().into_iter().filter(|(_, r)| r.state == RouteState::Held).collect();
+                    if h.is_empty() {
+                        continue;
+                    }
+                    let (id, mut r) = h[next(h.len() as u64) as usize].clone();
+                    r.state = [
+                        RouteState::Done,
+                        RouteState::Refunded,
+                        RouteState::Pulled,
+                        RouteState::Funded,
+                        RouteState::Held,
+                    ][next(5) as usize];
+                    save(&id, r, st);
+                }
+                // time: a few minutes, up to 2 days, or onto a Funded route's `expires_at` (its last ns in flight)
+                // or one past it
+                52..=63 => {
+                    match next(3) {
+                        0 => now += next(600) * NS_PER_SEC,
+                        1 => {
+                            let e: Vec<u64> = listed()
+                                .into_iter()
+                                .filter(|(_, r)| r.state == RouteState::Funded && !r.pending)
+                                .map(|(_, r)| r.expires_at())
+                                .filter(|e| *e >= now)
+                                .collect();
+                            if e.is_empty() {
+                                now += NS_PER_SEC;
+                            } else {
+                                now = e[next(e.len() as u64) as usize] + next(2);
+                                st[7] += 1;
+                            }
+                        }
+                        _ => now += next(48 * 3_600) * NS_PER_SEC,
+                    }
+                    at(now, height);
+                    check("time");
+                }
+                // height: a few blocks, or onto a pending route's strand bound less one, or the bound
+                64..=71 => {
+                    let p: Vec<u64> = listed()
+                        .into_iter()
+                        .filter(|(_, r)| flying(r) && r.pending)
+                        .map(|(_, r)| r.pending_height.0.saturating_add(STRAND_BLOCKS))
+                        .filter(|b| *b > height)
+                        .collect();
+                    if next(3) == 0 && !p.is_empty() {
+                        height = p[next(p.len() as u64) as usize] - 1 + next(2);
+                        st[7] += 1;
+                    } else {
+                        height += 1 + next(20);
+                    }
+                    at(now, height);
+                    check("height");
+                }
+                // the sweep, a random batch
+                72..=85 => sweep([1, 2, 3, 5, 8, 32][next(6) as usize], st),
+                // strand-close: past a pending route's bound, then the sweep
+                86..=91 => {
+                    let p: Vec<u64> = listed()
+                        .into_iter()
+                        .filter(|(_, r)| flying(r) && r.pending)
+                        .map(|(_, r)| r.pending_height.0.saturating_add(STRAND_BLOCKS))
+                        .collect();
+                    height = if p.is_empty() {
+                        height + STRAND_BLOCKS
+                    } else {
+                        height.max(p[next(p.len() as u64) as usize] + next(3))
+                    };
+                    at(now, height);
+                    sweep(32, st);
+                }
+                92..=97 => migrate(next(4), next(1_000), st),
+                // a burst of Held saves under new ids, past MAX_HELD_LISTED (the oldest listed Held unlisted)
+                98 => {
+                    for _ in 0..MAX_HELD_LISTED + 2 {
+                        step += 1;
+                        at(now, height);
+                        let id = format!("h{step:05}");
+                        let r =
+                            Route { state: RouteState::Held, fee_escrow: U128(0), ..route(RouteKind::Chain) };
+                        save(&id, r, st);
+                    }
+                }
+                // a burst of new Funded routes, past MAX_OPEN_ROUTES
+                _ => {
+                    for _ in 0..MAX_OPEN_ROUTES + 2 {
+                        step += 1;
+                        at(now, height);
+                        let id = ids[next(72) as usize].clone();
+                        let r = Route {
+                            fee_escrow: U128(0),
+                            cont_deadline_ns: U64(now + 3_600 * NS_PER_SEC),
+                            quote_deadline_ns: U64(now + 7_200 * NS_PER_SEC),
+                            ..route(KINDS[next(3) as usize])
+                        };
+                        save(&id, r, st);
+                    }
+                }
+            }
+        }
+    }
+
+    /// queue-contract WP5b (CTO 25 Nov 11:50Z): after every step of 4 seeded sequences of 2,500+ random steps (saves in
+    /// every state and transition, pending set and cleared, Held exits, time and height moves onto the expiry and
+    /// strand bounds, sweeps of random batches, strand closes, migrates of kept / absent / stale indexes and of an
+    /// old-layout record), `rh` and `rp` equal the full scan of `ri` and the slot count equals the old one. Each case
+    /// above is reached (counted). Red at 1798301c9: `rp` is never written (the first listed Funded / Pulled save).
+    #[test]
+    fn rp_and_rh_equal_the_scan_after_random_sequences() {
+        let mut st: Stats = [0; 8];
+        for seed in [0x5eed_0000_0001_u64, 0xa5a5_1234_9876_0002, 0x0dd_ba11_c0ff_ee03, 0x7a17_0f1e_d5b0_0004]
+        {
+            run(seed, 2_500, &mut st);
+        }
+        println!(
+            "WP5b rp oracle, 4 seeds x 2,500+ steps, cases reached: {:?}",
+            STAT.iter().zip(st).collect::<Vec<_>>()
+        );
+        for (name, n) in STAT.iter().zip(st) {
+            assert!(n > 0, "never reached: {name}");
+        }
+    }
+}
+
 // ======================= V16-02 regression (docs/audit/v160-internal-review.md) =======================
 // The review PoC `r02_near_in_full_inflow_fakes_full_refund` flipped: an unwrap in the same execute
 // (a NEAR inflow landing before the settle) must never turn a real buy into "refunded".
@@ -1991,7 +2749,7 @@ mod review_v16_02 {
                 .block_timestamp(T0 + 10)
                 .block_height(height)
                 .storage_usage(STORAGE_BYTES)
-                .prepaid_gas(Gas::from_tgas(300))
+                .prepaid_gas(Gas::from_tgas(crate::tests::MOCK_PREPAID_TGAS))
                 .build(),
             near_sdk::test_vm_config(),
             near_sdk::RuntimeFeesConfig::test(),
@@ -2036,7 +2794,7 @@ mod review_v16_02 {
             amount: U128(NEAR),
             min_out: U128(100),
             max_out: None,
-            gas: U64(230 * TGAS),
+            gas: U64(NEARRR_BUY_GAS),
             setup: false,
         };
         let mut ops = vec![];
@@ -2049,13 +2807,20 @@ mod review_v16_02 {
         let rich = 10 * NEAR + inflow;
         let v = self_call("on_nearrr_tax");
         cb_at(vec![PromiseResult::Successful(br#"{"mode":"Standard","buy_tax_bps":0}"#.to_vec())], 101, rich);
-        c.on_nearrr_tax(arg(&v, "settle"), arg(&v, "min_out"), arg(&v, "dex"), arg(&v, "label"));
+        c.on_nearrr_tax(arg(&v, "settle"), arg(&v, "min_out"), arg(&v, "dex"), arg(&v, "label"), None);
         let v = self_call("on_nearrr_before");
         cb_at(vec![PromiseResult::Successful(b"\"0\"".to_vec())], 102, rich);
-        c.on_nearrr_before(arg(&v, "settle"), arg(&v, "token"), arg(&v, "pad_min"), arg(&v, "dex"));
+        c.on_nearrr_before(
+            arg(&v, "settle"),
+            arg(&v, "token"),
+            arg(&v, "pad_min"),
+            arg(&v, "dex"),
+            None,
+            None,
+        );
         let v = self_call("on_nearrr_settled");
         cb_at(vec![PromiseResult::Successful(format!("\"{received}\"").into_bytes())], 103, rich);
-        c.on_nearrr_settled(arg(&v, "settle"), arg(&v, "before"), arg(&v, "token"));
+        c.on_nearrr_settled(arg(&v, "settle"), arg(&v, "before"), arg(&v, "token"), None);
         let log = get_logs().into_iter().find(|l| l.contains("\"settled\"")).unwrap();
         (log, c.get_day().spent_yocto.0, fee_paid())
     }
@@ -2103,26 +2868,39 @@ mod review_v16_02 {
         ctx_at(me().as_str(), Some(relayer_pk()), T0 + 2, 100);
         c.execute_order(
             id,
-            vec![Op::CurveBuy(venues::CurveTrade {
-                venue: a("nearrr-fun.near"),
-                market: Some("tok.nearrr-fun.near".into()),
-                quote: None,
-                amount: U128(NEAR),
-                min_out: U128(100),
-                max_out: None,
-                gas: U64(230 * TGAS),
-                setup: false,
-            })],
+            crate::tests::out_regs(
+                &c,
+                Some(id.0),
+                vec![Op::CurveBuy(venues::CurveTrade {
+                    venue: a("nearrr-fun.near"),
+                    market: Some("tok.nearrr-fun.near".into()),
+                    quote: None,
+                    amount: U128(NEAR),
+                    min_out: U128(100),
+                    max_out: None,
+                    gas: U64(NEARRR_BUY_GAS),
+                    setup: false,
+                })],
+            ),
+            None,
+            crate::tests::rev(id),
         );
         let v = self_call("on_nearrr_tax");
         cb_ctx(vec![PromiseResult::Successful(br#"{"mode":"Standard","buy_tax_bps":0}"#.to_vec())], 101);
-        c.on_nearrr_tax(arg(&v, "settle"), arg(&v, "min_out"), arg(&v, "dex"), arg(&v, "label"));
+        c.on_nearrr_tax(arg(&v, "settle"), arg(&v, "min_out"), arg(&v, "dex"), arg(&v, "label"), None);
         let v = self_call("on_nearrr_before");
         cb_ctx(vec![PromiseResult::Successful(b"\"0\"".to_vec())], 102);
-        c.on_nearrr_before(arg(&v, "settle"), arg(&v, "token"), arg(&v, "pad_min"), arg(&v, "dex"));
+        c.on_nearrr_before(
+            arg(&v, "settle"),
+            arg(&v, "token"),
+            arg(&v, "pad_min"),
+            arg(&v, "dex"),
+            None,
+            None,
+        );
         let v = self_call("on_nearrr_settled");
         cb_ctx(vec![PromiseResult::Successful(format!("\"{received}\"").into_bytes())], 103);
-        c.on_nearrr_settled(arg(&v, "settle"), arg(&v, "before"), arg(&v, "token"));
+        c.on_nearrr_settled(arg(&v, "settle"), arg(&v, "before"), arg(&v, "token"), None);
         (c, id)
     }
 
@@ -2160,7 +2938,7 @@ mod review_v16_02 {
             amount: U128(NEAR / 10),
             min_out: U128(100),
             max_out: None,
-            gas: U64(230 * TGAS),
+            gas: U64(NEARRR_BUY_GAS),
             setup: false,
         };
         exec(&mut c, vec![Op::CurveBuy(buy("b1"))], "b1");
@@ -2193,7 +2971,7 @@ mod review_v16_02 {
         );
         // a refused view (unparsable; R2-06: a failed receipt now reads 0 and buys) releases it
         cb_ctx(vec![PromiseResult::Successful(b"not json".to_vec())], 101);
-        c.on_nearrr_tax(arg(&v, "settle"), arg(&v, "min_out"), arg(&v, "dex"), arg(&v, "label"));
+        c.on_nearrr_tax(arg(&v, "settle"), arg(&v, "min_out"), arg(&v, "dex"), arg(&v, "label"), None);
         assert!(lock_of("tok.nearrr-fun.near").is_none());
     }
 }
@@ -2216,37 +2994,30 @@ fn taxed_chain() -> Chain {
 fn gated_chain_fire_budgets_the_gate() {
     let (m, w, al, r) = (me(), wrap(), allow(), a("fees.near"));
     let e = env_at(&m, &w, &al, &r, T0);
-    // legs at the ungated limit: a device execute passes, an order fire (gated) does not
+    // v1.7 (WP3, C3): legs at their family ceilings: a device execute and a gated order fire both fit the
+    // protocol-sized MAX_CHAIN_GAS with the gate (1.6.0: the gate pushed such a fire past 265)
     let mut c = taxed_chain();
-    let room = MAX_CHAIN_GAS - CHAIN_OVERHEAD_TGAS - 80;
-    if let ChainLeg::FtTransferCall { gas, .. } = &mut c.leg1 {
-        *gas = U64(room * TGAS);
+    for l in [&mut c.leg1, &mut c.leg2] {
+        if let ChainLeg::FtTransferCall { gas, .. } = l {
+            *gas = U64(250 * TGAS);
+        }
     }
     assert!(check_chain(&e, &c, false, None).is_ok());
-    assert_eq!(check_chain(&e, &c, true, Some(50)), Err(E_CHAIN_GAS));
-    // 23 TGas less: the gated fire fits exactly
-    if let ChainLeg::FtTransferCall { gas, .. } = &mut c.leg1 {
-        *gas = U64((room - venues::tax::GATE_CHAIN_EXTRA_TGAS) * TGAS);
-    }
     let p = check_chain(&e, &c, true, Some(50)).unwrap();
-    assert_eq!(p.gas + venues::tax::GATE_CHAIN_EXTRA_TGAS * TGAS, MAX_CHAIN_GAS * TGAS);
+    assert!(p.gas + GATE_MAX_TGAS * TGAS <= MAX_CHAIN_GAS * TGAS);
+    assert_eq!(p.gas, (500 + CHAIN_OVERHEAD_TGAS) * TGAS);
     // an untaxed output is never charged the gate
-    let mut u = chain(100, 110, 50);
-    if let ChainLeg::FtTransferCall { gas, .. } = &mut u.leg1 {
-        *gas = U64(room * TGAS);
-    }
+    let u = chain(100, 110, 50);
     assert!(check_chain(&e, &u, true, Some(50)).is_ok());
 }
 
 #[test]
 fn gated_chain_orders_always_have_room() {
     // V16-10 refuses Kelytra / Nearrr legs at place_order; the heaviest remaining leg minimum
-    // (a Shards sell: 20 + the Q withdraw 50) plus a 20 TGas leg 2 still fits a gated fire
+    // (a Shards sell: 20 + the Q withdraw 50) plus a 20 TGas leg 2 still fits a gated fire at the
+    // largest view gas (GATE_MAX_TGAS, W27)
     let heaviest_min = crate::MIN_SWAP_GAS + GAS_SHARDS_Q_WITHDRAW;
-    assert!(
-        heaviest_min + crate::MIN_SWAP_GAS + CHAIN_OVERHEAD_TGAS + venues::tax::GATE_CHAIN_EXTRA_TGAS
-            <= MAX_CHAIN_GAS
-    );
+    assert!(heaviest_min + crate::MIN_SWAP_GAS + CHAIN_OVERHEAD_TGAS + GATE_MAX_TGAS <= MAX_CHAIN_GAS);
     let al = allow();
     let heavy = OrderVia { leg1_dex: a("nearrr-fun.near"), ..via() };
     assert_eq!(check_via_venues(&heavy, &al), Err(E_CHAIN_LEG));
@@ -2268,8 +3039,10 @@ fn gate_chain_cb(native_out: u128) -> (TradingAccount, Vec<String>) {
         floor: U128(100),
         min_out: U128(200),
         native_out: U128(native_out),
+        view_gas_tgas: venues::tax::GAS_TAX_VIEW,
+        any_pair: false,
     };
-    c.on_tax_gate_chain(settle, gate, taxed_chain(), "g1".into());
+    c.on_tax_gate_chain(settle, gate, taxed_chain(), "g1".into(), None, None);
     let started =
         get_created_receipts().iter().filter(|r| r.receiver_id == q()).map(|_| "q".to_string()).collect();
     (c, started)
@@ -2283,9 +3056,9 @@ fn gated_chain_rechecks_the_reserve_before_starting() {
     let logs = get_logs();
     assert!(logs.iter().any(|l| l.contains("tax_gate_refused")), "{logs:?}");
     assert!(logs.iter().any(|l| l.contains("\"settled\"") && l.contains("\"used\":\"0\"")), "{logs:?}");
-    // covered: the Chain starts (its Q balance view)
+    // covered: the Chain starts (v1.7 lean: Q's view before leg 1 and Q's view after it)
     let (_, started) = gate_chain_cb(NEAR);
-    assert_eq!(started.len(), 1);
+    assert_eq!(started.len(), 2);
     assert!(!get_logs().iter().any(|l| l.contains("tax_gate_refused")));
 }
 
@@ -2306,6 +3079,8 @@ mod review2_r2_06 {
             floor: U128(1_000),
             min_out: U128(1_000), // the order's floor, pre-tax: 10% tax -> 900 delivered
             native_out: U128(0),
+            view_gas_tgas: venues::tax::GAS_TAX_VIEW,
+            any_pair: false,
         };
         let call = venues::tax::GatedCall {
             receiver: wrap(),
@@ -2367,8 +3142,10 @@ mod review2_r2_06 {
                 floor: U128(100),
                 min_out: U128(200),
                 native_out: U128(NEAR),
+                view_gas_tgas: venues::tax::GAS_TAX_VIEW,
+                any_pair: false,
             };
-            c.on_tax_gate_chain(settle, gate, taxed_chain(), "g1".into());
+            c.on_tax_gate_chain(settle, gate, taxed_chain(), "g1".into(), None, None);
             let started = get_created_receipts().iter().any(|r| r.receiver_id == q());
             (started, get_logs().iter().any(|l| l.contains("tax_gate_refused")))
         };
@@ -2376,6 +3153,36 @@ mod review2_r2_06 {
         let mut long = br#"{"mode":"Tax","buy_tax_bps":50,"sell_tax_bps":50}"#.to_vec();
         long.resize(venues::tax::MAX_VIEW_LEN + 1, b' ');
         assert_eq!(run("jensen.nearrr-fun.near", PromiseResult::Successful(long)), (false, true));
+    }
+
+    /// v1.7 (WP1, X-13): a gated Chain the reserve race or a busy Q stops names its reason, never a tax.
+    #[test]
+    fn x13_gated_chain_refusal_reasons() {
+        let run = |native: u128, busy: bool| {
+            let mut c = account();
+            if busy {
+                ctx_at(me().as_str(), None, T0, 100);
+                crate::chain::lock(q().as_str(), "other-route");
+            }
+            cb_ctx(vec![PromiseResult::Failed], 101);
+            let settle: crate::SettleArgs = near_sdk::serde_json::from_value(json!({"client_order_id": "g1",
+                "amount": NEAR.to_string(), "counted": NEAR.to_string(), "fee": "0", "day_start": "0", "proof": "wrap"}))
+            .unwrap();
+            let gate = venues::tax::Gate {
+                token: a("jensen.nearrr-fun.near"),
+                dex: "dclv2.ref-labs.near".into(),
+                kind: venues::tax::TaxKind::Nearrr,
+                floor: U128(100),
+                min_out: U128(200),
+                native_out: U128(native),
+                view_gas_tgas: venues::tax::GAS_TAX_VIEW,
+                any_pair: false,
+            };
+            c.on_tax_gate_chain(settle, gate, taxed_chain(), "g1".into(), None, None);
+            get_logs().into_iter().find(|l| l.contains("tax_gate_refused")).unwrap_or_default()
+        };
+        assert!(run(1_000 * NEAR, false).contains("\"reason\":\"reserve\""));
+        assert!(run(NEAR, true).contains("\"reason\":\"q_busy\""));
     }
 
     /// Control for R2-06: the same 10% view under 4 KiB is refused.
@@ -2512,17 +3319,58 @@ fn aidols_chain_leg1_storage_call_is_budgeted() {
     let e = env_at(&m, &w, &al, &rf, T0);
     assert!(check_chain(&e, &ch, false, None).is_ok());
     assert_eq!(check_chain(&e, &leg2, false, None).err(), Some(E_CHAIN_LEG), "a payable leg 2");
+    let budget = check_chain(&e, &ch, false, None).unwrap().gas;
     ctx_at(me().as_str(), None, T0 + 1, 100);
     exec(&mut c, vec![Op::Chain(Box::new(ch))], "ap1");
-    let st = st_of("ap1");
-    let have = cb_gas_of("on_chain_start");
-    cb_ctx(vec![ok_u(0)], 101);
-    c.on_chain_start(st);
-    assert!(have >= needed_by_created(), "on_chain_start: {} < {}", have / TGAS, needed_by_created() / TGAS);
+    // v1.7 (WP3, the lean Chain): the execute schedules leg 1 itself; what it attaches for the Chain (its
+    // views, the curve plan's storage call and sell, `on_chain_measured`) and their action fees fit the op's
+    // budget (`check_chain`'s gas)
+    let attached: Vec<u64> = get_created_receipts()
+        .iter()
+        .flat_map(|r| r.actions.iter())
+        .filter_map(|x| match x {
+            MockAction::FunctionCallWeight { prepaid_gas, .. } => Some(prepaid_gas.as_gas()),
+            _ => None,
+        })
+        .collect();
+    // C70-85: the Q deposit (`exec` adds it) is its own op, outside the Chain's budget
+    let needed = attached.iter().sum::<u64>() + attached.len() as u64 * GAS_ACTION * TGAS
+        - (crate::GAS_STORAGE_DEPOSIT + GAS_ACTION) * TGAS;
+    assert!(budget >= needed, "the Chain op: {} < {}", budget / TGAS, needed / TGAS);
     let rs = get_created_receipts();
     assert!(rs.iter().any(|r| r.receiver_id == patata()), "storage call on the quote");
     assert!(rs.iter().any(|r| r.receiver_id == a("x.patata-monster.near")), "the sell");
-    let _ = next_st("on_chain_leg1");
+    let _ = next_st("on_chain_measured");
+}
+
+/// v1.7 (WP1, MS6): a Chain's leg pre-call registrations the fire dropped past their target's limit
+/// (`ChainSt.skip`) are never sent when the leg runs; the trade goes on.
+#[test]
+fn chain_dropped_pre_calls_are_never_sent() {
+    let mut c = aidols_account();
+    let ch = Chain {
+        leg1: ChainLeg::CurveSell(aidols_trade(NEAR)),
+        leg2: ChainLeg::FtTransferCall {
+            token: patata(),
+            receiver_id: a("v2.ref-finance.near"),
+            amount: U128(0),
+            msg: classic(6066, venues::PATATA, "wrap.near", None, 50),
+            gas: U64(80 * TGAS),
+        },
+        q: patata(),
+        min_mid: U128(50),
+        max_mid: U128(110),
+        min_final: U128(50),
+    };
+    ctx_at(me().as_str(), None, T0 + 1, 100);
+    exec(&mut c, vec![Op::Chain(Box::new(ch))], "ap2");
+    let mut st = st_of("ap2");
+    st.skip = Some(vec![patata()]);
+    cb_ctx(vec![ok_u(0)], 101);
+    c.on_chain_start(st);
+    let rs = get_created_receipts();
+    assert!(!rs.iter().any(|r| r.receiver_id == patata()), "the dropped registration");
+    assert!(rs.iter().any(|r| r.receiver_id == a("x.patata-monster.near")), "the sell goes on");
 }
 
 /// The continuation side of `aidols_chain_leg1_storage_call_is_budgeted`: pull PATATA, then an
@@ -2544,10 +3392,27 @@ fn aidols_continuation_swap_storage_call_is_budgeted() {
     escrow_add(NEAR / 100);
     let cid = new_cont(rid);
     ctx_at(me().as_str(), None, T0 + 1, 100);
-    c.execute_order(U64(cid), vec![Op::IntentsPull(pull(patata(), 1000)), Op::CurveBuy(aidols_trade(1000))]);
+    c.execute_order(
+        U64(cid),
+        crate::tests::out_regs(
+            &c,
+            Some(cid),
+            vec![Op::IntentsPull(pull(patata(), 1000)), Op::CurveBuy(aidols_trade(1000))],
+        ),
+        None,
+        crate::tests::rev(U64(cid)),
+    );
     let have = cb_gas_of("on_cont_pulled");
     cb_ctx(vec![ok_u(1000)], 101);
-    c.on_cont_pulled(rid.into(), pull(patata(), 1000), Some(ChainLeg::CurveBuy(aidols_trade(1000))));
+    c.on_cont_pulled(
+        rid.into(),
+        pull(patata(), 1000),
+        Some(ChainLeg::CurveBuy(aidols_trade(1000))),
+        None,
+        None,
+        None,
+        None,
+    );
     assert!(have >= needed_by_created(), "on_cont_pulled: {} < {}", have / TGAS, needed_by_created() / TGAS);
     let rs = get_created_receipts();
     assert!(rs.iter().any(|r| r.receiver_id == a("x.patata-monster.near")), "storage call");
@@ -2558,11 +3423,16 @@ fn aidols_continuation_swap_storage_call_is_budgeted() {
 /// Control: plain legs (a Rhea leg 1; a DCL continuation swap) meet the same rule exactly.
 #[test]
 fn plain_legs_meet_the_budget_rule_exactly() {
+    // v1.7 (WP3, the lean Chain): `on_chain_measured` is given its own budget (loading + its burn + the
+    // margin, rounded up to whole TGas), what it attaches and an action fee per call it schedules
     let (mut c, st) = run_to_start();
-    let have = cb_gas_of("on_chain_start");
-    cb_ctx(vec![ok_u(0)], 101);
-    c.on_chain_start(st);
-    assert_eq!(have, needed_by_created(), "on_chain_start");
+    let have = cb_gas_of("on_chain_measured");
+    cb_ctx(vec![ok_u(0), ok_u(NEAR), ok_u(105)], 101);
+    c.on_chain_measured(st);
+    let need = needed_by_created() - GAS_CHAIN_CB * TGAS + GAS_CHAIN_MEASURED_CB;
+    // the two budgets are each rounded up to a whole TGas in `measured_gas`
+    assert!(have >= need && have - need < 2 * TGAS, "on_chain_measured: {have} vs {need}");
+    assert_eq!(cb_gas_of("on_chain_settled"), GAS_CHAIN_SETTLED_CB, "the settle's own budget");
     let mut c = account();
     save_route("pl", &route(RouteKind::IntentsBuy)).unwrap();
     escrow_add(NEAR / 100);
@@ -2580,11 +3450,20 @@ fn plain_legs_meet_the_budget_rule_exactly() {
     ctx_at(me().as_str(), None, T0 + 1, 100);
     c.execute_order(
         U64(cid),
-        vec![Op::IntentsPull(pull(q(), 1000)), Op::FtTransferCall { token, receiver_id, amount, msg, gas }],
+        crate::tests::out_regs(
+            &c,
+            Some(cid),
+            vec![
+                Op::IntentsPull(pull(q(), 1000)),
+                Op::FtTransferCall { token, receiver_id, amount, msg, gas },
+            ],
+        ),
+        None,
+        crate::tests::rev(U64(cid)),
     );
     let have = cb_gas_of("on_cont_pulled");
     cb_ctx(vec![ok_u(1000)], 101);
-    c.on_cont_pulled("pl".into(), pull(q(), 1000), Some(leg));
+    c.on_cont_pulled("pl".into(), pull(q(), 1000), Some(leg), None, None, None, None);
     assert_eq!(have, needed_by_created(), "on_cont_pulled");
 }
 
@@ -2670,17 +3549,36 @@ mod review_r2_05_send_time {
             amount: U128(NEAR / 10),
             min_out: U128(100),
             max_out: None,
-            gas: U64(230 * TGAS),
+            gas: U64(NEARRR_BUY_GAS),
             setup: false,
         };
+        // v1.7 (WP3, the lean Chain): leg 1 leaves with the execute and T stays locked until leg 1 ran, so
+        // the buy is refused at its own execute: nothing can race leg 1
+        assert_eq!(lock_of(T).map(|(h, _)| h), Some("sell".to_string()));
+        assert_eq!(
+            panics(std::panic::AssertUnwindSafe(|| exec(&mut c, vec![Op::CurveBuy(buy.clone())], "b0"))),
+            E_Q_BUSY
+        );
+        // a 1.6.0-shaped receipt (its dispatch never locked T): the send-time re-check still refuses
+        unlock(T, "sell");
+        let mut st = st;
+        st.lock_in = None;
+        ctx_at(me().as_str(), None, T0 + 1, 100);
         exec(&mut c, vec![Op::CurveBuy(buy)], "b1");
         assert_eq!(lock_of(T).map(|(h, _)| h), Some("nearrr:b1".to_string()));
         let v = self_call("on_nearrr_tax");
         cb_ctx(vec![PromiseResult::Successful(br#"{"mode":"Standard","buy_tax_bps":0}"#.to_vec())], 101);
-        c.on_nearrr_tax(arg(&v, "settle"), arg(&v, "min_out"), arg(&v, "dex"), arg(&v, "label"));
+        c.on_nearrr_tax(arg(&v, "settle"), arg(&v, "min_out"), arg(&v, "dex"), arg(&v, "label"), None);
         let vb = self_call("on_nearrr_before");
         cb_ctx(vec![ok_u(5_000)], 102);
-        c.on_nearrr_before(arg(&vb, "settle"), arg(&vb, "token"), arg(&vb, "pad_min"), arg(&vb, "dex"));
+        c.on_nearrr_before(
+            arg(&vb, "settle"),
+            arg(&vb, "token"),
+            arg(&vb, "pad_min"),
+            arg(&vb, "dex"),
+            None,
+            None,
+        );
         let vs = self_call("on_nearrr_settled");
         // the Chain's step 1 while T is locked by the buy
         cb_ctx(vec![ok_u(7)], 103);
@@ -2692,7 +3590,7 @@ mod review_r2_05_send_time {
         assert!(s.contains("\"used\":\"0\"") && s.contains("\"fee\":\"0\""), "{s}");
         // the pad filled 5000 T and nothing else moved T: a fill, fee charged
         cb_ctx(vec![ok_u(10_000)], 104);
-        c.on_nearrr_settled(arg(&vs, "settle"), arg(&vs, "before"), arg(&vs, "token"));
+        c.on_nearrr_settled(arg(&vs, "settle"), arg(&vs, "before"), arg(&vs, "token"), None);
         let s = settled("b1");
         assert!(s.contains(&format!("\"used\":\"{}\"", NEAR / 10)), "{s}");
         assert!(!s.contains("\"fee\":\"0\""), "{s}");
@@ -2730,6 +3628,8 @@ mod review_r2_05_send_time {
             floor: U128(100),
             min_out: U128(200),
             native_out: U128(1),
+            view_gas_tgas: venues::tax::GAS_TAX_VIEW,
+            any_pair: false,
         };
         let call = venues::tax::GatedCall {
             receiver: a(T),
@@ -2790,7 +3690,32 @@ mod review_r2_05_send_time {
             *gas = U64(40 * TGAS);
         }
         ctx_at(me().as_str(), Some(relayer_pk()), T0 + 2, 100);
-        c.execute_order(id, vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(ch))]);
+        c.execute_order(
+            id,
+            crate::tests::out_regs(
+                &c,
+                Some(id.0),
+                vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(ch))],
+            ),
+            None,
+            crate::tests::rev(id),
+        );
+        if let Some((n_checks, gate)) = get_created_receipts()
+            .iter()
+            .filter(|r| r.receiver_id == me())
+            .flat_map(|r| r.actions.iter())
+            .find_map(|x| match x {
+                MockAction::FunctionCallWeight { method_name, args, .. }
+                    if method_name == b"on_dcl_storage_checked" =>
+                {
+                    near_sdk::borsh::from_slice::<(u64, crate::DclGate)>(args).ok()
+                }
+                _ => None,
+            })
+        {
+            cb_ctx(vec![PromiseResult::Successful(br#"{"total":"1"}"#.to_vec())], 101);
+            c.on_dcl_storage_checked(n_checks, gate);
+        }
         assert!(c.get_q_lock(q()).is_none(), "a gated fire locks Q only in its callback");
         let g = self_call("on_tax_gate_chain");
         if q_taken {
@@ -2802,7 +3727,14 @@ mod review_r2_05_send_time {
             vec![PromiseResult::Successful(br#"{"mode":"Tax","buy_tax_bps":50,"sell_tax_bps":50}"#.to_vec())],
             102,
         );
-        c.on_tax_gate_chain(arg(&g, "settle"), arg(&g, "gate"), arg(&g, "chain"), arg(&g, "rid"));
+        c.on_tax_gate_chain(
+            arg(&g, "settle"),
+            arg(&g, "gate"),
+            arg(&g, "chain"),
+            arg(&g, "rid"),
+            arg(&g, "venues"),
+            None,
+        );
         (c, id)
     }
 
@@ -2862,23 +3794,36 @@ mod review_r2_05_send_time {
         ctx_at(me().as_str(), Some(relayer_pk()), T0 + 2, 100);
         c.execute_order(
             id,
-            vec![Op::CurveBuy(venues::CurveTrade {
-                venue: a("nearrr-fun.near"),
-                market: Some(T.into()),
-                quote: None,
-                amount: U128(NEAR),
-                min_out: U128(100),
-                max_out: None,
-                gas: U64(230 * TGAS),
-                setup: false,
-            })],
+            crate::tests::out_regs(
+                &c,
+                Some(id.0),
+                vec![Op::CurveBuy(venues::CurveTrade {
+                    venue: a("nearrr-fun.near"),
+                    market: Some(T.into()),
+                    quote: None,
+                    amount: U128(NEAR),
+                    min_out: U128(100),
+                    max_out: None,
+                    gas: U64(NEARRR_BUY_GAS),
+                    setup: false,
+                })],
+            ),
+            None,
+            crate::tests::rev(id),
         );
         let v = self_call("on_nearrr_tax");
         cb_ctx(vec![PromiseResult::Successful(br#"{"mode":"Standard","buy_tax_bps":0}"#.to_vec())], 101);
-        c.on_nearrr_tax(arg(&v, "settle"), arg(&v, "min_out"), arg(&v, "dex"), arg(&v, "label"));
+        c.on_nearrr_tax(arg(&v, "settle"), arg(&v, "min_out"), arg(&v, "dex"), arg(&v, "label"), None);
         let v = self_call("on_nearrr_before");
         cb_ctx(vec![ok_u(0)], 102);
-        c.on_nearrr_before(arg(&v, "settle"), arg(&v, "token"), arg(&v, "pad_min"), arg(&v, "dex"));
+        c.on_nearrr_before(
+            arg(&v, "settle"),
+            arg(&v, "token"),
+            arg(&v, "pad_min"),
+            arg(&v, "dex"),
+            None,
+            None,
+        );
         assert_eq!(lock_of(T).map(|(h, _)| h), Some(format!("nearrr:order:{}", id.0)));
         (c, id)
     }
@@ -2918,7 +3863,7 @@ mod review_r2_05_send_time {
         .is_ok();
         let after = if deposited { 0 } else { 5_000 };
         cb_ctx(vec![ok_u(after)], 104);
-        c.on_nearrr_settled(arg(&v, "settle"), arg(&v, "before"), arg(&v, "token"));
+        c.on_nearrr_settled(arg(&v, "settle"), arg(&v, "before"), arg(&v, "token"), None);
         let fee = get_created_receipts().iter().any(|r| r.receiver_id == a("fees.near"));
         assert!(fee && c.get_order(id).is_none(), "a filled buy must settle as filled");
     }
@@ -3036,10 +3981,18 @@ fn audit_s1_continuation_reserve_checks_the_legs_native_out() {
         .block_timestamp(T0 + 1)
         .block_height(100)
         .storage_usage(STORAGE_BYTES)
-        .prepaid_gas(Gas::from_tgas(300))
+        .prepaid_gas(Gas::from_tgas(crate::tests::MOCK_PREPAID_TGAS))
         .build());
     let ops = vec![Op::IntentsPull(pull(patata(), 1000)), Op::CurveBuy(aidols_trade(1000))];
-    assert_eq!(panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(cid), ops.clone()))), "E_RESERVE");
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            U64(cid),
+            crate::tests::out_regs(&c, Some(cid), ops.clone()),
+            None,
+            crate::tests::rev(U64(cid))
+        ))),
+        "E_RESERVE"
+    );
     assert!(!c.get_route(rid.into()).unwrap().pending, "nothing fired");
     // control: a plain (DCL) continuation swap still fires on the same balance
     let mut c = account();
@@ -3054,20 +4007,1810 @@ fn audit_s1_continuation_reserve_checks_the_legs_native_out() {
         .block_timestamp(T0 + 1)
         .block_height(100)
         .storage_usage(STORAGE_BYTES)
-        .prepaid_gas(Gas::from_tgas(300))
+        .prepaid_gas(Gas::from_tgas(crate::tests::MOCK_PREPAID_TGAS))
         .build());
     c.execute_order(
         U64(cid),
-        vec![
-            Op::IntentsPull(pull(q(), 1000)),
-            Op::FtTransferCall {
-                token: q(),
-                receiver_id: a("dclv2.ref-labs.near"),
-                amount: U128(1000),
-                msg: dcl(&["zec.omft.near|jensen.near|10000"], "jensen.near", 50),
-                gas: U64(80 * TGAS),
-            },
-        ],
+        crate::tests::out_regs(
+            &c,
+            Some(cid),
+            vec![
+                Op::IntentsPull(pull(q(), 1000)),
+                Op::FtTransferCall {
+                    token: q(),
+                    receiver_id: a("dclv2.ref-labs.near"),
+                    amount: U128(1000),
+                    msg: dcl(&["zec.omft.near|jensen.near|10000"], "jensen.near", 50),
+                    gas: U64(80 * TGAS),
+                },
+            ],
+        ),
+        None,
+        crate::tests::rev(U64(cid)),
     );
     assert!(c.get_route("pl2".into()).unwrap().pending);
+}
+
+// ======================= v1.7 WP5 5d: the effective venue table at dispatch =======================
+
+/// A context with storage headroom for rewriting the 1,280 B `px` (the mocked VM resets
+/// `storage_usage` per context while raw storage persists).
+fn records_ctx() {
+    testing_env!(VMContextBuilder::new()
+        .current_account_id(me())
+        .predecessor_account_id(me())
+        .signer_account_id(me())
+        .account_balance(NearToken::from_yoctonear(10 * NEAR))
+        .block_timestamp(T0)
+        .storage_usage(1_000_000)
+        .build());
+}
+
+/// A restriction in force (as a sync writes it): venue `index` (its position in `allow()`) has
+/// `flag` off.
+fn px_off(index: usize, flag: usize) {
+    use crate::platform::records::Px;
+    records_ctx();
+    let old = crate::platform::load();
+    let mut new = old.clone();
+    new.px.get_or_insert_with(|| Px::empty(0)).set_venue_off(index, flag);
+    crate::platform::save(&old, &new);
+}
+
+fn px_leg2_floor(index: usize, tgas: u32) {
+    use crate::platform::records::{Px, VP_LEG2_MIN};
+    records_ctx();
+    let old = crate::platform::load();
+    let mut new = old.clone();
+    new.px.get_or_insert_with(|| Px::empty(0)).patch(index as u16, VP_LEG2_MIN, tgas);
+    crate::platform::save(&old, &new);
+}
+
+fn venue_off(venue: &str, flag: &str) -> String {
+    format!("E_VENUE_OFF:{venue}:{flag}")
+}
+
+/// Plan §3.4, §5.3 `Chain`: both legs need their venue on for a Chain leg (`chain_leg`), and on at
+/// all (`enabled`); the same venue still trades as a plain swap with `chain_leg` off.
+#[test]
+fn d5_chain_legs_need_their_venues_on_for_a_leg() {
+    use crate::platform::records::{VF_CHAIN_LEG, VF_ENABLED};
+    let mut c = account();
+    px_off(1, VF_CHAIN_LEG);
+    ctx_at(me().as_str(), None, T0 + 1, 100);
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| exec(&mut c, chain_ops(), "c1"))),
+        venue_off("dclv2.ref-labs.near", "chain_leg")
+    );
+    // a plain swap on DCL still runs
+    let plain = Op::FtTransferCall {
+        token: a("jensen.near"),
+        receiver_id: a("dclv2.ref-labs.near"),
+        amount: U128(1000),
+        msg: dcl(&["jensen.near|wrap.near|2000"], "wrap.near", 5),
+        gas: U64(80 * TGAS),
+    };
+    ctx_at(me().as_str(), None, T0 + 2, 100);
+    exec(&mut c, vec![plain], "p1");
+    px_off(0, VF_ENABLED);
+    ctx_at(me().as_str(), None, T0 + 3, 100);
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| exec(&mut c, chain_ops(), "c2"))),
+        venue_off("v2.ref-finance.near", "enabled")
+    );
+}
+
+/// A Chain order's place and fire: its legs' venues on for a new order and a leg at placement; a
+/// relayer fire needs both legs `relayer` and its leg 2 at or above the venue's `leg2_min_gas_tgas`
+/// (the C-03 floor), which binds relayer fires only.
+#[test]
+fn d5_chain_order_legs_relayer_flag_and_leg2_floor() {
+    use crate::platform::records::{VF_CHAIN_LEG, VF_RELAYER};
+    let mut c = with_relayer();
+    let args = json!({"token_in": "wrap.near", "token_out": "jensen.near", "amount_in": NEAR.to_string(),
+        "min_out": "50", "trigger_meta": "", "expires_at_ns": (T0 + 3_600 * NS_PER_SEC).to_string(),
+        "dexes": ["v2.ref-finance.near", "dclv2.ref-labs.near"],
+        "via": {"q": "zec.omft.near", "leg1_dex": "v2.ref-finance.near", "leg2_dex": "dclv2.ref-labs.near", "min_mid": "100", "max_mid": "110"}});
+    let place = |c: &mut TradingAccount, now: u64| {
+        input_ctx(&args, now);
+        c.place_order(
+            wrap(),
+            a("jensen.near"),
+            U128(NEAR),
+            U128(50),
+            String::new(),
+            U64(T0 + 3_600 * NS_PER_SEC),
+            vec![a("v2.ref-finance.near"), a("dclv2.ref-labs.near")],
+        )
+    };
+    let ids: Vec<U64> = (0..3).map(|i| place(&mut c, T0 + 1 + i)).collect();
+    let fire = |c: &mut TradingAccount, id: U64, relayer: bool, now: u64| {
+        ctx_at(me().as_str(), relayer.then(relayer_pk), now, 100);
+        panics(std::panic::AssertUnwindSafe(|| {
+            c.execute_order(
+                id,
+                crate::tests::out_regs(
+                    c,
+                    Some(id.0),
+                    vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(chain(100, 110, 50)))],
+                ),
+                None,
+                crate::tests::rev(id),
+            );
+            near_sdk::env::panic_str("ok")
+        }))
+    };
+    // leg 2 declares 80 TGas: a 100 TGas floor refuses the relayer, never the device
+    px_leg2_floor(1, 100);
+    assert_eq!(fire(&mut c, ids[0], true, T0 + 5), "E_LEG2_GAS");
+    assert_eq!(fire(&mut c, ids[1], false, T0 + 6), "ok", "a device fire");
+    px_leg2_floor(1, 0);
+    px_off(1, VF_RELAYER);
+    assert_eq!(fire(&mut c, ids[2], true, T0 + 7), venue_off("dclv2.ref-labs.near", "relayer"));
+    // a new Chain order whose leg venue is off for a leg is refused at placement
+    px_off(1, VF_CHAIN_LEG);
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| {
+            place(&mut c, T0 + 8);
+        })),
+        venue_off("dclv2.ref-labs.near", "chain_leg")
+    );
+}
+
+/// A continuation's swap is a route leg: refused (nothing pulled) through a venue off for a leg;
+/// the pull-and-hold after the deadline still runs (plan §3.5 features: continuations always run).
+#[test]
+fn d5_continuation_swap_needs_its_venue_on_and_the_hold_still_runs() {
+    use crate::platform::records::VF_ENABLED;
+    let c = with_relayer();
+    let rid = "buy-5d";
+    save_route(rid, &route(RouteKind::IntentsBuy)).unwrap();
+    escrow_add(NEAR / 100);
+    let cid = new_cont(rid);
+    let swap = Op::FtTransferCall {
+        token: q(),
+        receiver_id: a("dclv2.ref-labs.near"),
+        amount: U128(1000),
+        msg: dcl(&["zec.omft.near|jensen.near|10000"], "jensen.near", 50),
+        gas: U64(80 * TGAS),
+    };
+    px_off(1, VF_ENABLED);
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 1, 100);
+    let mut c1 = c;
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| c1.execute_order(
+            U64(cid),
+            crate::tests::out_regs(&c1, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), swap.clone()]),
+            None,
+            crate::tests::rev(U64(cid))
+        ))),
+        venue_off("dclv2.ref-labs.near", "enabled")
+    );
+    assert!(!load_route(rid).unwrap().pending, "nothing pulled");
+    // after the deadline: pull and hold, whatever the venue
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 601 * NS_PER_SEC, 100);
+    c1.execute_order(
+        U64(cid),
+        crate::tests::out_regs(&c1, Some(cid), vec![Op::IntentsPull(pull(q(), 1000))]),
+        None,
+        crate::tests::rev(U64(cid)),
+    );
+    assert!(load_route(rid).unwrap().pending, "the hold's pull is in flight");
+}
+
+/// A new IntentsSwap route names continuation venues on for a leg (a new entry).
+#[test]
+fn d5_intents_swap_continuation_venues_on_for_a_leg() {
+    use crate::platform::records::VF_CHAIN_LEG;
+    let mut c = account();
+    let sk = SigningKey::from_bytes(&[7u8; 32]);
+    let pk = format!("ed25519:{}", near_sdk::bs58::encode(sk.verifying_key().to_bytes()).into_string());
+    testing_env!(VMContextBuilder::new()
+        .current_account_id(me())
+        .predecessor_account_id(a("owner.near"))
+        .signer_account_id(a("owner.near"))
+        .attached_deposit(NearToken::from_yoctonear(1))
+        .account_balance(NearToken::from_yoctonear(10 * NEAR))
+        .block_timestamp(T0)
+        .storage_usage(STORAGE_BYTES)
+        .build());
+    c.owner_set_oneclick_config(vec![pk], 300, None, None);
+    let mut s = intents_swap();
+    let msg = crate::intents::signed_message(s.signed_quote.as_bytes());
+    s.signature =
+        format!("ed25519:{}", near_sdk::bs58::encode(sk.sign(msg.as_bytes()).to_bytes()).into_string());
+    px_off(1, VF_CHAIN_LEG);
+    ctx_at(me().as_str(), None, T0 + 1, 100);
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| exec(
+            &mut c,
+            vec![Op::NearDeposit { amount: U128(NEAR) }, Op::IntentsSwap(s.clone())],
+            "i5d"
+        ))),
+        venue_off("dclv2.ref-labs.near", "chain_leg")
+    );
+}
+
+fn feature_off(bit: u8) {
+    use crate::platform::records::Px;
+    records_ctx();
+    let old = crate::platform::load();
+    let mut new = old.clone();
+    new.px.get_or_insert_with(|| Px::empty(0)).features_off |= 1 << bit;
+    crate::platform::save(&old, &new);
+}
+
+/// Plan §3.5 CHAIN_ORDERS: off refuses a new Chain order and the fire of an armed one (a new
+/// entry; the executor tells the user once, E8); a device's own Chain trade is not an order.
+#[test]
+fn d5_chain_orders_off_gates_placement_and_fires() {
+    use crate::platform::model::F_CHAIN_ORDERS;
+    let mut c = with_relayer();
+    let args = json!({"token_in": "wrap.near", "token_out": "jensen.near", "amount_in": NEAR.to_string(),
+        "min_out": "50", "trigger_meta": "", "expires_at_ns": (T0 + 3_600 * NS_PER_SEC).to_string(),
+        "dexes": ["v2.ref-finance.near", "dclv2.ref-labs.near"],
+        "via": {"q": "zec.omft.near", "leg1_dex": "v2.ref-finance.near", "leg2_dex": "dclv2.ref-labs.near", "min_mid": "100", "max_mid": "110"}});
+    let place = |c: &mut TradingAccount, now: u64| {
+        input_ctx(&args, now);
+        c.place_order(
+            wrap(),
+            a("jensen.near"),
+            U128(NEAR),
+            U128(50),
+            String::new(),
+            U64(T0 + 3_600 * NS_PER_SEC),
+            vec![a("v2.ref-finance.near"), a("dclv2.ref-labs.near")],
+        )
+    };
+    let id = place(&mut c, T0 + 1);
+    feature_off(F_CHAIN_ORDERS);
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| {
+            place(&mut c, T0 + 2);
+        })),
+        "E_FEATURE_OFF:CHAIN_ORDERS"
+    );
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 3, 100);
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            id,
+            crate::tests::out_regs(
+                &c,
+                Some(id.0),
+                vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(chain(100, 110, 50)))]
+            ),
+            None,
+            crate::tests::rev(id)
+        ))),
+        "E_FEATURE_OFF:CHAIN_ORDERS"
+    );
+    // a device Chain trade (no order) still runs
+    ctx_at(me().as_str(), None, T0 + 4, 100);
+    exec(&mut c, chain_ops(), "dev-chain");
+}
+
+/// Plan §3.5 INTENTS_ROUTES: off refuses a new IntentsSwap route (before any quote check); a
+/// continuation of a route already funded always runs (`cont_step`, chain/exec.rs).
+#[test]
+fn d5_intents_routes_off_gates_new_routes_never_continuations() {
+    use crate::platform::model::F_INTENTS_ROUTES;
+    let mut c = with_relayer();
+    let rid = "buy-feat";
+    save_route(rid, &route(RouteKind::IntentsBuy)).unwrap();
+    escrow_add(NEAR / 100);
+    let cid = new_cont(rid);
+    feature_off(F_INTENTS_ROUTES);
+    ctx_at(me().as_str(), None, T0 + 1, 100);
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| exec(
+            &mut c,
+            vec![Op::NearDeposit { amount: U128(NEAR) }, Op::IntentsSwap(intents_swap())],
+            "i-feat"
+        ))),
+        "E_FEATURE_OFF:INTENTS_ROUTES"
+    );
+    let swap = Op::FtTransferCall {
+        token: q(),
+        receiver_id: a("dclv2.ref-labs.near"),
+        amount: U128(1000),
+        msg: dcl(&["zec.omft.near|jensen.near|10000"], "jensen.near", 50),
+        gas: U64(80 * TGAS),
+    };
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 2, 100);
+    c.execute_order(
+        U64(cid),
+        crate::tests::out_regs(&c, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), swap]),
+        None,
+        crate::tests::rev(U64(cid)),
+    );
+    assert!(load_route(rid).unwrap().pending, "the continuation runs");
+}
+
+/// Plan §3.5 `fee` at dispatch for routes: a Chain's leg-1 NEAR fee and an IntentsSwap's escrowed
+/// fee are reserved at the effective fee (here a fee restriction's 50 bps over the creation 100).
+#[test]
+fn d5_routes_reserve_the_effective_fee() {
+    let mut c = account();
+    records_ctx();
+    let old = crate::platform::load();
+    let mut new = old.clone();
+    new.pc.get_or_insert_with(|| crate::platform::records::Pc::compiled(100)).fee_bps = 50;
+    crate::platform::save(&old, &new);
+    ctx_at(me().as_str(), None, T0 + 1, 100);
+    exec(&mut c, chain_ops(), "fee-chain");
+    let st = st_of("fee-chain");
+    assert_eq!(st.settle.fee.0, NEAR / 200, "leg 1's NEAR at 50 bps");
+}
+
+// ======================= 5d review: m1, nits 1, 5 and 6 =======================
+
+/// `relayer_pk()` listed as a platform key (slot 40, an applied addition) and refused there, as a
+/// sync leaves a leaked key's refusal.
+fn list_and_refuse_relayer() {
+    use crate::platform::model::{ItemKey, Val, RELAYER_ADD, S_RELAYER};
+    use crate::platform::records::{Pc, Px};
+    records_ctx();
+    let old = crate::platform::load();
+    let mut new = old.clone();
+    let pc = new.pc.get_or_insert_with(|| Pc::compiled(100));
+    pc.atoms.push((ItemKey::new(S_RELAYER, RELAYER_ADD, &String::from(&relayer_pk())), Val::Key(Some(40))));
+    new.px.get_or_insert_with(|| Px::empty(0)).refuse_key(40);
+    crate::platform::save(&old, &new);
+}
+
+fn cont_swap() -> Op {
+    Op::FtTransferCall {
+        token: q(),
+        receiver_id: a("dclv2.ref-labs.near"),
+        amount: U128(1000),
+        msg: dcl(&["zec.omft.near|jensen.near|10000"], "jensen.near", 50),
+        gas: U64(80 * TGAS),
+    }
+}
+
+/// Review m1 (chain/exec.rs fire_continuation): a platform-refused relayer key fires no
+/// continuation swap (nothing pulled); the device still continues the route.
+#[test]
+fn m1_refused_relayer_key_fires_no_continuation_swap() {
+    let mut c = with_relayer();
+    list_and_refuse_relayer();
+    let rid = "buy-key";
+    save_route(rid, &route(RouteKind::IntentsBuy)).unwrap();
+    escrow_add(NEAR / 100);
+    let cid = new_cont(rid);
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 1, 100);
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            U64(cid),
+            crate::tests::out_regs(&c, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), cont_swap()]),
+            None,
+            crate::tests::rev(U64(cid))
+        ))),
+        "E_KEY_REFUSED"
+    );
+    assert!(!load_route(rid).unwrap().pending, "nothing pulled");
+    ctx_at(me().as_str(), None, T0 + 2, 100);
+    c.execute_order(
+        U64(cid),
+        crate::tests::out_regs(&c, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), cont_swap()]),
+        None,
+        crate::tests::rev(U64(cid)),
+    );
+    assert!(load_route(rid).unwrap().pending, "the device continues it");
+}
+
+/// Review m1 (lib.rs Chain): a device Chain whose leg 2 funds a 1Click quote opens a new route:
+/// INTENTS_ROUTES off refuses it.
+#[test]
+fn m1_device_chain_funding_1click_needs_intents_routes() {
+    use crate::platform::model::F_INTENTS_ROUTES;
+    let mut c = account();
+    feature_off(F_INTENTS_ROUTES);
+    let mut ch = chain(100, 110, 50);
+    ch.leg2 = ChainLeg::IntentsFund { signed_quote: "{}".into(), signature: "ed25519:x".into() };
+    ctx_at(me().as_str(), None, T0 + 1, 100);
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| exec(
+            &mut c,
+            vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(ch))],
+            "fund-off"
+        ))),
+        "E_FEATURE_OFF:INTENTS_ROUTES"
+    );
+}
+
+/// Review nit 1: a continuation reads the effective config once, for its swap step only. A
+/// pull-only step (the deadline's pull and hold, a refund, a sell's pull) is recovery: it never
+/// reads the config, so a record this code can't read (after a downgrade) never blocks it, and a
+/// refused relayer key still brings the funds home. The swap step fails closed (E_STATE).
+#[test]
+fn nit1_pull_only_continuation_steps_never_read_the_config() {
+    let mut c = with_relayer();
+    list_and_refuse_relayer();
+    let rid = "buy-hold";
+    save_route(rid, &route(RouteKind::IntentsBuy)).unwrap();
+    escrow_add(NEAR / 100);
+    let cid = new_cont(rid);
+    records_ctx();
+    env::storage_write(b"pc", &[0xEE, 1, 2, 3]);
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 1, 100);
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            U64(cid),
+            crate::tests::out_regs(&c, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), cont_swap()]),
+            None,
+            crate::tests::rev(U64(cid))
+        ))),
+        "E_STATE"
+    );
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 601 * NS_PER_SEC, 100);
+    c.execute_order(
+        U64(cid),
+        crate::tests::out_regs(&c, Some(cid), vec![Op::IntentsPull(pull(q(), 1000))]),
+        None,
+        crate::tests::rev(U64(cid)),
+    );
+    assert!(load_route(rid).unwrap().pending, "the hold's pull is in flight");
+}
+
+/// Review nit 6: a new IntentsSwap route's continuation venues are checked as the relayer will
+/// fire them (`relayer` too), so no route opens on a venue the relayer's continuation is refused.
+#[test]
+fn nit6_intents_swap_continuation_venues_on_for_the_relayer() {
+    use crate::platform::records::VF_RELAYER;
+    let mut c = account();
+    let sk = SigningKey::from_bytes(&[7u8; 32]);
+    let pk = format!("ed25519:{}", near_sdk::bs58::encode(sk.verifying_key().to_bytes()).into_string());
+    testing_env!(VMContextBuilder::new()
+        .current_account_id(me())
+        .predecessor_account_id(a("owner.near"))
+        .signer_account_id(a("owner.near"))
+        .attached_deposit(NearToken::from_yoctonear(1))
+        .account_balance(NearToken::from_yoctonear(10 * NEAR))
+        .block_timestamp(T0)
+        .storage_usage(STORAGE_BYTES)
+        .build());
+    c.owner_set_oneclick_config(vec![pk], 300, None, None);
+    let mut s = intents_swap();
+    let msg = crate::intents::signed_message(s.signed_quote.as_bytes());
+    s.signature =
+        format!("ed25519:{}", near_sdk::bs58::encode(sk.sign(msg.as_bytes()).to_bytes()).into_string());
+    px_off(1, VF_RELAYER);
+    ctx_at(me().as_str(), None, T0 + 1, 100);
+    assert_eq!(
+        panics(std::panic::AssertUnwindSafe(|| exec(
+            &mut c,
+            vec![Op::NearDeposit { amount: U128(NEAR) }, Op::IntentsSwap(s.clone())],
+            "i-relayer"
+        ))),
+        venue_off("dclv2.ref-labs.near", "relayer")
+    );
+}
+
+/// Review nit 5: the effective leg-2 floor is never above the venue's effective `max_gas_tgas`
+/// (a restriction that lowers the cap below an earlier floor composes with it): the view shows
+/// the floor the fire reads, and a relayer leg 2 at the cap passes.
+#[test]
+fn nit5_leg2_floor_composes_under_the_venues_max_gas() {
+    use crate::platform::records::{Px, VP_MAX_GAS};
+    let mut c = with_relayer();
+    let args = json!({"token_in": "wrap.near", "token_out": "jensen.near", "amount_in": NEAR.to_string(),
+        "min_out": "50", "trigger_meta": "", "expires_at_ns": (T0 + 3_600 * NS_PER_SEC).to_string(),
+        "dexes": ["v2.ref-finance.near", "dclv2.ref-labs.near"],
+        "via": {"q": "zec.omft.near", "leg1_dex": "v2.ref-finance.near", "leg2_dex": "dclv2.ref-labs.near", "min_mid": "100", "max_mid": "110"}});
+    input_ctx(&args, T0 + 1);
+    let id = c.place_order(
+        wrap(),
+        a("jensen.near"),
+        U128(NEAR),
+        U128(50),
+        String::new(),
+        U64(T0 + 3_600 * NS_PER_SEC),
+        vec![a("v2.ref-finance.near"), a("dclv2.ref-labs.near")],
+    );
+    px_leg2_floor(1, 100);
+    records_ctx();
+    let old = crate::platform::load();
+    let mut new = old.clone();
+    new.px.get_or_insert_with(|| Px::empty(0)).patch(1, VP_MAX_GAS, 80);
+    crate::platform::save(&old, &new);
+    let row = c.get_effective_venues().into_iter().find(|v| v.id.as_str() == "dclv2.ref-labs.near").unwrap();
+    assert_eq!((row.max_gas_tgas, row.leg2_min_gas_tgas), (80, 80));
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 5, 100);
+    let mut ch = chain(100, 110, 50);
+    if let ChainLeg::FtTransferCall { gas, .. } = &mut ch.leg2 {
+        *gas = U64(80 * TGAS);
+    }
+    c.execute_order(
+        id,
+        crate::tests::out_regs(
+            &c,
+            Some(id.0),
+            vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(ch))],
+        ),
+        None,
+        crate::tests::rev(id),
+    );
+    assert!(c.get_order(id).unwrap().pending, "leg 2 at the 80 TGas cap meets the composed floor");
+}
+
+/// v1.7 (WP1, §5.14 design 10): a relayer Chain fire whose leg 1 pays native NEAR (a Plach
+/// `deposit_near`) marks its settle `native_trade`; a wNEAR leg 1 never does.
+#[test]
+fn relayer_chain_native_leg1_marks_the_settle() {
+    let native = |v: &Value| {
+        v.to_string().contains("\"native_trade\":true")
+            || v["gate"]["Chain"]["settle"].as_str().is_some_and(|s| s.contains("\"native_trade\":true"))
+    };
+    let scheduled = || -> Vec<Value> {
+        get_created_receipts()
+            .into_iter()
+            .filter(|r| r.receiver_id == me())
+            .flat_map(|r| r.actions.into_iter())
+            .filter_map(|x| match x {
+                MockAction::FunctionCallWeight { method_name, args, .. } => {
+                    if method_name == b"on_dcl_storage_checked" {
+                        let (_, gate): (u64, crate::DclGate) = near_sdk::borsh::from_slice(&args).ok()?;
+                        let settle = match gate {
+                            crate::DclGate::Ft { settle, .. }
+                            | crate::DclGate::Chain { settle, .. }
+                            | crate::DclGate::Route { settle, .. } => settle,
+                        };
+                        Some(json!({"gate": {"Chain": {"settle": settle}}}))
+                    } else {
+                        near_sdk::serde_json::from_slice(&args).ok()
+                    }
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let mut c = with_relayer();
+    let place = |c: &mut TradingAccount, leg1_dex: &str, now: u64| {
+        let args = json!({"token_in": "wrap.near", "token_out": "jensen.near", "amount_in": NEAR.to_string(),
+            "min_out": "50", "trigger_meta": "", "expires_at_ns": (T0 + 3_600 * NS_PER_SEC).to_string(),
+            "dexes": [leg1_dex, "dclv2.ref-labs.near"],
+            "via": {"q": "zec.omft.near", "leg1_dex": leg1_dex, "leg2_dex": "dclv2.ref-labs.near", "min_mid": "100", "max_mid": "110"}});
+        input_ctx(&args, now);
+        c.place_order(
+            wrap(),
+            a("jensen.near"),
+            U128(NEAR),
+            U128(50),
+            String::new(),
+            U64(T0 + 3_600 * NS_PER_SEC),
+            vec![a(leg1_dex), a("dclv2.ref-labs.near")],
+        )
+    };
+    // a wNEAR leg 1 (Rhea): no flag
+    let id = place(&mut c, "v2.ref-finance.near", T0 + 1);
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 2, 100);
+    c.execute_order(
+        id,
+        crate::tests::out_regs(
+            &c,
+            Some(id.0),
+            vec![Op::NearDeposit { amount: U128(NEAR) }, Op::Chain(Box::new(chain(100, 110, 50)))],
+        ),
+        None,
+        crate::tests::rev(id),
+    );
+    let s = scheduled();
+    assert!(!s.is_empty() && !s.iter().any(native), "{s:?}");
+    // a Plach deposit_near leg 1: flagged
+    let id = place(&mut c, "dex.intear.near", T0 + 3);
+    let mut ch = chain(100, 110, 50);
+    ch.leg1 = ChainLeg::PlachDepositNear {
+        dex: a("dex.intear.near"),
+        amount: U128(NEAR),
+        msg: json!({"operations": [
+            {"SwapSimple": {"dex_id": "slimedragon.near/xyk", "message": "0AAAAA==", "asset_in": "near",
+                "asset_out": "nep141:zec.omft.near", "amount": {"Amount": {"ExactIn": NEAR.to_string()}}, "constraint": "100"}},
+            {"Withdraw": {"asset_id": "nep141:zec.omft.near", "amount": {"Full": {"at_least": "100"}},
+                "to": null, "rescue_address": null}}], "referrer": "fees.near"})
+        .to_string(),
+        gas: U64(80 * TGAS),
+    };
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 4, 100 + LOCK_TTL_BLOCKS);
+    c.execute_order(
+        id,
+        crate::tests::out_regs(&c, Some(id.0), vec![Op::Chain(Box::new(ch))]),
+        None,
+        crate::tests::rev(id),
+    );
+    let s = scheduled();
+    assert!(s.iter().any(native), "{s:?}");
+}
+
+/// v1.7 (WP1, A-11 / UNR-C-16): a Chain's leg 1 spends exactly its amount: a split that leaves part
+/// of it unswapped is `E_EXACT_SPEND` (the fee and the caps count the whole leg).
+#[test]
+fn chain_leg1_spends_exactly() {
+    let mut c = chain(100, 110, 50);
+    c.leg1 = ChainLeg::FtTransferCall {
+        token: wrap(),
+        receiver_id: a("v2.ref-finance.near"),
+        amount: U128(NEAR),
+        msg: classic(6065, "wrap.near", "zec.omft.near", Some(NEAR - 1), 100),
+        gas: U64(80 * TGAS),
+    };
+    assert!(matches!(check(&c), Err(e) if e == crate::msg::E_EXACT_SPEND));
+    assert!(check(&chain(100, 110, 50)).is_ok());
+    // a Plach deposit_near leg 1: its ExactIn on `near` add up to the deposit
+    let plach = |exact_in: u128| {
+        ChainLeg::PlachDepositNear {
+        dex: a("dex.intear.near"),
+        amount: U128(NEAR),
+        msg: json!({"operations": [
+            {"SwapSimple": {"dex_id": "slimedragon.near/xyk", "message": "AA==", "asset_in": "near",
+                "asset_out": "nep141:zec.omft.near", "amount": {"Amount": {"ExactIn": exact_in.to_string()}}, "constraint": "100"}},
+            {"Withdraw": {"asset_id": "nep141:zec.omft.near", "amount": {"Full": {"at_least": "100"}},
+                "to": null, "rescue_address": null}}], "referrer": "fees.near"})
+        .to_string(),
+        gas: U64(80 * TGAS),
+    }
+    };
+    let mut c = chain(100, 110, 50);
+    c.leg1 = plach(NEAR - 1);
+    assert!(matches!(check(&c), Err(e) if e == crate::msg::E_EXACT_SPEND));
+    c.leg1 = plach(NEAR);
+    assert!(check(&c).is_ok());
+}
+
+// ======================= v1.7 WP6 (W-01, U1): a Chain buy's leg-1 refund =======================
+
+/// The amounts of every `wrap.near_withdraw` the last call scheduled (U1's unwraps).
+fn u1_unwraps() -> Vec<u128> {
+    get_created_receipts()
+        .iter()
+        .filter(|r| r.receiver_id == wrap())
+        .flat_map(|r| r.actions.iter())
+        .filter_map(|x| match x {
+            MockAction::FunctionCallWeight { method_name, args, .. } if method_name == b"near_withdraw" => {
+                let v: Value = near_sdk::serde_json::from_slice(args).unwrap();
+                v["amount"].as_str().map(|s| s.parse().unwrap())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// W10-W12 (wnear-unwrap-u1-u3.md C-T5, §4 W2): a Chain buy's wrap lands before leg 1 (`run`'s
+/// wrap.near batch, then the Q view), so its settle is `wrap_separate`: leg 1 resolved 0 (W10) or
+/// Failed, or refused before it left (W11: the input busy), unwraps min(amount, wrapped); a partial
+/// leg 1 (W12) unwraps amount - used1 from chain_held. Each inline: the Chain's unspent budget pays.
+#[test]
+fn u1_chain_buy_leg1_refunds_unwrap() {
+    let mut c = account();
+    ctx_at(me().as_str(), None, T0 + 1, 100);
+    exec(&mut c, chain_ops(), "r1");
+    let st = st_of("r1");
+    assert_eq!((st.settle.wrapped, st.settle.wrap_separate), (Some(U128(NEAR)), Some(true)));
+    cb_ctx(vec![ok_u(0)], 101);
+    c.on_chain_leg1(st.clone());
+    assert_eq!(u1_unwraps(), vec![NEAR], "W10: leg 1 resolved 0");
+    cb_ctx(vec![PromiseResult::Failed], 102);
+    c.on_chain_leg1(st.clone());
+    assert_eq!(u1_unwraps(), vec![NEAR], "W11: leg 1 Failed (a separate receipt: the wrap stayed)");
+    // W11: refused before leg 1 left (its input locked since the execute)
+    ctx_at(me().as_str(), None, T0 + 2, 103);
+    crate::chain::lock("wrap.near", "other");
+    cb_ctx(vec![ok_u(0)], 103);
+    c.on_chain_start(st.clone());
+    assert_eq!(u1_unwraps(), vec![NEAR], "W11: on_chain_start refused");
+    crate::chain::unlock("wrap.near", "other");
+    // W12: leg 1 used 40%, Q never arrived: held with used1, the 60% refund unwrapped
+    let mut s2 = st.clone();
+    s2.used1 = Some(U128(NEAR * 2 / 5));
+    s2.before = Some(U128(0));
+    cb_ctx(vec![ok_u(0)], 104);
+    c.on_chain_mid(s2);
+    assert_eq!(u1_unwraps(), vec![NEAR * 3 / 5], "W12: amount - used1");
+    // a 1.6.0-shaped Chain settle (no `wrapped`): nothing
+    let mut s3 = st;
+    s3.settle.wrapped = None;
+    cb_ctx(vec![ok_u(0)], 105);
+    c.on_chain_leg1(s3);
+    assert!(u1_unwraps().is_empty(), "I7");
+}
+
+// ---------------- v1.6.1: a Chain sell's fee comes out of its proceeds ----------------
+
+/// A callback (or execute) receipt of this account with `balance` and `prepaid` TGas.
+fn ctx161(balance: u128, prepaid: u64, height: u64, results: Vec<PromiseResult>) {
+    testing_env!(
+        VMContextBuilder::new()
+            .current_account_id(me())
+            .predecessor_account_id(me())
+            .signer_account_id(me())
+            .account_balance(NearToken::from_yoctonear(balance))
+            .block_timestamp(T0 + 10)
+            .block_height(height)
+            .storage_usage(STORAGE_BYTES)
+            .prepaid_gas(Gas::from_tgas(prepaid))
+            .build(),
+        near_sdk::test_vm_config(),
+        near_sdk::RuntimeFeesConfig::test(),
+        Default::default(),
+        results
+    );
+}
+
+/// meme -> Q (Rhea) -> NEAR (DCL), a 95 N bound: a 0.95 N sell fee.
+fn chain_sell161() -> Chain {
+    let min95 = 95 * NEAR;
+    Chain {
+        leg1: ChainLeg::FtTransferCall {
+            token: a("meme.near"),
+            receiver_id: a("v2.ref-finance.near"),
+            amount: U128(5_000),
+            msg: classic(7001, "meme.near", "zec.omft.near", Some(5_000), 100),
+            gas: U64(40 * TGAS),
+        },
+        leg2: ChainLeg::FtTransferCall {
+            token: q(),
+            receiver_id: a("dclv2.ref-labs.near"),
+            amount: U128(0),
+            msg: dcl(&["zec.omft.near|wrap.near|10000"], "wrap.near", min95),
+            gas: U64(40 * TGAS),
+        },
+        q: q(),
+        min_mid: U128(100),
+        max_mid: U128(110),
+        min_final: U128(min95),
+    }
+}
+
+/// Free NEAR 0.5 N: above RESERVE, below RESERVE + the 0.95 N fee.
+const LOW161: u128 = STORAGE_BYTES as u128 * 10_000_000_000_000_000_000 + NEAR / 2;
+
+/// Red on 1.6.0 and on main before this change (E_RESERVE): a Chain sell whose fee is more than
+/// the account's free NEAR is accepted (no up-front hold of the sell fee). W24: with its output's deposit and the
+/// fee hop its run passes 300 - GAS_OVERHEAD 28, so these executes take the mock's ceiling (MOCK_PREPAID_TGAS).
+#[test]
+fn v161_chain_sell_above_free_native_is_accepted() {
+    let mut c = account();
+    ctx161(LOW161, crate::tests::MOCK_PREPAID_TGAS, 100, vec![]);
+    exec(&mut c, vec![Op::Chain(Box::new(chain_sell161()))], "cs1");
+    let _ = st_of("cs1");
+}
+
+/// v1.6.1: the same Chain sell: every step budget carries the fee hop, on_chain_settled gets
+/// GAS_CALLBACK + GAS_FEE_HOP, and the settle collects the fee from the proceeds.
+#[test]
+fn v161_chain_sell_fee_from_proceeds() {
+    let low = LOW161;
+    let min95 = 95 * NEAR;
+    let mut c = account();
+    let ch = chain_sell161();
+    ctx161(low, crate::tests::MOCK_PREPAID_TGAS, 100, vec![]);
+    exec(&mut c, vec![Op::Chain(Box::new(ch))], "cs1");
+    let st = st_of("cs1");
+    // a Chain's leg-2 payout is never taken as wNEAR: the hop collects native NEAR only
+    assert_eq!(
+        (st.settle.fee_hop, st.settle.fee.0, st.settle.counted.0),
+        (Some(crate::FeeHop::Native), min95 / 100, 0)
+    );
+    let hop = crate::GAS_FEE_HOP;
+    let fz = Fz::of(&c, st.venues.as_deref(), st.settle.fee_bps);
+    let (m, now) = (me(), env::block_timestamp());
+    let e = fz.env(&c, &m, now);
+    assert_eq!(c.budgets(&e, &st.chain, hop).0, c.budgets(&e, &st.chain, 0).0 + hop);
+    // v1.7 (WP3, the lean Chain; WP0 port): the execute schedules on_chain_measured, which carries the
+    // hop down to the settle: hop TGas more than the same Chain sell from an account that pays its fee
+    let have = cb_gas_of("on_chain_measured");
+    let mut rich = account();
+    ctx161(10 * NEAR, crate::tests::MOCK_PREPAID_TGAS, 100, vec![]);
+    exec(&mut rich, vec![Op::Chain(Box::new(chain_sell161()))], "cs0");
+    assert_eq!(st_of("cs0").settle.fee_hop, None, "premise: the rich sell pays its fee now");
+    assert_eq!(have, cb_gas_of("on_chain_measured") + hop * TGAS);
+    // both accounts share the mock's storage: the Q lock goes back to the sell under test
+    unlock(q().as_str(), "cs0");
+    lock(q().as_str(), "cs1");
+    // its static gas covers what it schedules (the budget rule), the hop included: Q 7 before, leg 1
+    // used 5,000, Q 7 + 105 after
+    cb_ctx(vec![ok_u(7), ok_u(5_000), ok_u(7 + 105)], 101);
+    c.on_chain_measured(st);
+    // its own burn is GAS_CHAIN_MEASURED_CB (measured_gas's own term), not the step callbacks' GAS_CHAIN_CB that
+    // needed_by_created() counts (20 > 18.18 since CTO 25 Nov 13:38Z), as plain_legs_meet_the_budget_rule_exactly
+    let need = needed_by_created() - GAS_CHAIN_CB * TGAS + GAS_CHAIN_MEASURED_CB;
+    assert!(have >= need, "on_chain_measured: {have} vs {need}");
+    let st = next_st("on_chain_settled");
+    let have = cb_gas_of("on_chain_settled");
+    assert_eq!(have, GAS_CHAIN_SETTLED_CB + hop * TGAS);
+    // leg 2 delivered; the DEX's native payout has not landed yet: the settle hops
+    ctx161(low, have / TGAS, 104, vec![ok_u(105)]);
+    c.on_chain_settled(st);
+    assert!(get_logs().iter().any(|l| l.contains("route_done")));
+    assert!(!get_logs().iter().any(|l| l.contains("\"settled\"")), "{:?}", get_logs());
+    assert!(have >= needed_by_created(), "on_chain_settled: the hop fits its budget");
+    let rs = get_created_receipts();
+    assert!(rs.iter().all(|r| r.receiver_id != a("fees.near")));
+    let r = rs.iter().find(|r| r.receiver_id == me()).expect("on_sell_fee");
+    let (s, used, charged, liquid, bc): (crate::SettleArgs, U128, U128, U128, Option<U128>) =
+        match &r.actions[0] {
+            MockAction::FunctionCallWeight { method_name, args, .. } => {
+                assert_eq!(method_name, b"on_sell_fee");
+                near_sdk::borsh::from_slice(args).unwrap()
+            }
+            x => panic!("{x:?}"),
+        };
+    // the hop: 95 N landed
+    ctx161(low + min95, crate::GAS_SELL_FEE_CB, 106, vec![ok_u(0)]);
+    c.on_sell_fee(s, used, charged, liquid, bc);
+    let paid: u128 = get_created_receipts()
+        .iter()
+        .filter(|r| r.receiver_id == a("fees.near"))
+        .flat_map(|r| r.actions.iter())
+        .map(|x| match x {
+            MockAction::Transfer { deposit, .. } => deposit.as_yoctonear(),
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(paid, min95 / 100);
+    assert!(get_logs()
+        .iter()
+        .any(|l| l.contains("\"settled\"") && l.contains(&format!("\"fee\":\"{}\"", min95 / 100))));
+}
+
+// ======================= C70-86: a continuation registers its output =======================
+
+/// The buy route's swap step: its Q -> `out` on DCL.
+fn swap_to(out: &str) -> Op {
+    Op::FtTransferCall {
+        token: q(),
+        receiver_id: a("dclv2.ref-labs.near"),
+        amount: U128(1000),
+        msg: dcl(&[&format!("zec.omft.near|{out}|10000")], out, 50),
+        gas: U64(80 * TGAS),
+    }
+}
+
+fn cont_reg(t: &str, amount: u128) -> Op {
+    Op::StorageDeposit { token: a(t), amount: U128(amount) }
+}
+
+const CONT_REG: u128 = 1_250_000_000_000_000_000_000;
+
+/// Fires continuation `cid` signed by `pk` (None: the device) with `tgas` prepaid; "ok" when it went through.
+fn cont_fire(c: &mut TradingAccount, cid: u64, pk: Option<PublicKey>, tgas: u64, ops: Vec<Op>) -> String {
+    let mut b = VMContextBuilder::new();
+    b.current_account_id(me())
+        .predecessor_account_id(me())
+        .signer_account_id(me())
+        .account_balance(NearToken::from_yoctonear(10 * NEAR))
+        .block_timestamp(T0 + 1)
+        .block_height(100)
+        .storage_usage(STORAGE_BYTES)
+        .prepaid_gas(Gas::from_tgas(tgas));
+    if let Some(pk) = pk {
+        b.signer_account_pk(pk);
+    }
+    testing_env!(b.build());
+    panics(std::panic::AssertUnwindSafe(|| {
+        c.execute_order(U64(cid), ops, None, crate::tests::rev(U64(cid)));
+        env::panic_str("ok")
+    }))
+}
+
+/// A funded buy route whose continuation swaps to `token_out`; its continuation id.
+fn cont_route_with(rid: &str, token_out: AccountId) -> u64 {
+    let mut r = route(RouteKind::IntentsBuy);
+    if let Some(t) = r.cont.as_mut() {
+        t.token_out = token_out;
+    }
+    save_route(rid, &r).unwrap();
+    escrow_add(NEAR / 100);
+    new_cont(rid)
+}
+
+/// C70-86: a relayer continuation's swap step whose stored output is not wNEAR carries one StorageDeposit of
+/// that output after the pull (`[IntentsPull, StorageDeposit, swap]`); without it `E_OUTPUT_STORAGE` before any
+/// promise. With it: the registration (registration_only, its own receipt to the output) and the pull. Red on
+/// 14eeb261a: the bare fire goes through (the output can park in DCL's lostfound) and the 3-op fire is
+/// E_ORDER_OPS.
+#[test]
+fn c70_86_relayer_continuation_registers_its_output() {
+    let mut c = with_relayer();
+    let cid = cont_route_with("c86-1", a("jensen.near"));
+    let p = || Op::IntentsPull(pull(q(), 1000));
+    let big = crate::tests::MOCK_PREPAID_TGAS;
+    let swap = swap_to("jensen.near");
+    let bare = cont_fire(&mut c, cid, Some(relayer_pk()), big, vec![p(), swap.clone()]);
+    assert_eq!(bare, crate::fires::E_OUTPUT_STORAGE);
+    assert!(get_created_receipts().is_empty(), "nothing sent");
+    let ops = vec![p(), cont_reg("jensen.near", CONT_REG), swap];
+    assert_eq!(cont_fire(&mut c, cid, Some(relayer_pk()), big, ops), "ok");
+    let rs = get_created_receipts();
+    let reg = rs.iter().find(|r| r.receiver_id == a("jensen.near")).expect("the registration");
+    match &reg.actions[..] {
+        [MockAction::FunctionCallWeight { method_name, args, attached_deposit, .. }] => {
+            assert_eq!(
+                (method_name.as_slice(), attached_deposit.as_yoctonear()),
+                (b"storage_deposit".as_slice(), CONT_REG)
+            );
+            let v: Value = near_sdk::serde_json::from_slice(args).unwrap();
+            assert_eq!(v, json!({"account_id": me(), "registration_only": true}));
+        }
+        x => panic!("{x:?}"),
+    }
+    assert!(rs.iter().any(|r| r.receiver_id == a("intents.near")), "the pull");
+}
+
+/// C70-86: at most one registration, of the stored output only, within MAX_STORAGE_DEPOSIT, and only before a
+/// swap; the device may carry it and needs none. Red on 14eeb261a: every 3-op shape is E_ORDER_OPS.
+#[test]
+fn c70_86_continuation_registration_at_most_one() {
+    let mut c = with_relayer();
+    let cid = cont_route_with("c86-2", a("jensen.near"));
+    let p = || Op::IntentsPull(pull(q(), 1000));
+    let big = crate::tests::MOCK_PREPAID_TGAS;
+    let swap = swap_to("jensen.near");
+    let reg = || cont_reg("jensen.near", CONT_REG);
+    let rk = || Some(relayer_pk());
+    assert_eq!(cont_fire(&mut c, cid, rk(), big, vec![p(), reg(), reg(), swap.clone()]), E_ORDER_OPS);
+    assert_eq!(cont_fire(&mut c, cid, rk(), big, vec![p(), reg()]), E_ORDER_OPS, "no swap");
+    let other = cont_reg("other.near", CONT_REG);
+    assert_eq!(cont_fire(&mut c, cid, rk(), big, vec![p(), other, swap.clone()]), "E_STORAGE_TARGET");
+    let over = cont_reg("jensen.near", crate::policy::MAX_STORAGE_DEPOSIT + 1);
+    assert_eq!(cont_fire(&mut c, cid, rk(), big, vec![p(), over, swap.clone()]), "E_BAD_OP");
+    assert!(get_created_receipts().is_empty(), "nothing sent");
+    let dev = cont_route_with("c86-2d", a("jensen.near"));
+    assert_eq!(cont_fire(&mut c, dev, None, big, vec![p(), reg(), swap.clone()]), "ok", "device, registered");
+    // (a fresh account: the fire above holds Q's lock)
+    let mut c = with_relayer();
+    let bare = cont_route_with("c86-2b", a("jensen.near"));
+    assert_eq!(cont_fire(&mut c, bare, None, big, vec![p(), swap]), "ok", "device, bare");
+}
+
+/// C70-86: a continuation whose stored output is wNEAR needs no registration (a relayer fire of the bare swap
+/// goes through).
+#[test]
+fn c70_86_wnear_output_needs_no_registration() {
+    let mut c = with_relayer();
+    let cid = cont_route_with("c86-3", wrap());
+    let ops = vec![Op::IntentsPull(pull(q(), 1000)), swap_to("wrap.near")];
+    assert_eq!(cont_fire(&mut c, cid, Some(relayer_pk()), crate::tests::MOCK_PREPAID_TGAS, ops), "ok");
+    assert!(get_created_receipts().iter().all(|r| r.receiver_id != wrap()), "no registration");
+}
+
+/// C70-86: the registration's gas counts (10 + one action fee) and it stays outside the op count. The swap
+/// step needs 2 action fees + the pull (50) + its callback (GAS_CHAIN_CB 20 + the leg 80 + the swap's callback
+/// GAS_CHAIN_CB 20 + 2 action fees) = 190 TGas, with the registration 205 (CTO 25 Nov 13:38Z: GAS_CHAIN_CB 12 -> 20, was
+/// 174 / 189; WP5b Q-E: 10 -> 12, 170 / 185); check_gas keeps GAS_OVERHEAD 28 for the execute (W24; 19 before: 223 / 224 / 209): 232 TGas
+/// prepaid is E_GAS, 233 passes it; without the registration 218 passes. Red on 14eeb261a: the 3-op step is E_ORDER_OPS at any gas.
+#[test]
+fn c70_86_continuation_registration_gas() {
+    use crate::GAS_STORAGE_DEPOSIT;
+    let need = 2 * GAS_ACTION + GAS_VERIFIER + GAS_CHAIN_CB + 80 + GAS_CHAIN_CB + 2 * GAS_ACTION;
+    let with_reg = need + GAS_STORAGE_DEPOSIT + GAS_ACTION;
+    let dcl_gate = GAS_CHAIN_VIEW + GAS_CHAIN_CB + 2 * GAS_ACTION;
+    assert_eq!((need, with_reg, dcl_gate), (192, 207, 36));
+    let own = crate::policy::GAS_OVERHEAD / TGAS;
+    let mut c = with_relayer();
+    let p = || Op::IntentsPull(pull(q(), 1000));
+    let ops = || vec![p(), cont_reg("jensen.near", CONT_REG), swap_to("jensen.near")];
+    let ops_max =
+        || vec![p(), cont_reg("jensen.near", crate::policy::MAX_STORAGE_DEPOSIT), swap_to("jensen.near")];
+    // past check_gas: dispatched, or the mocked VM out of gas on its own host costs (it charges far more than
+    // the chain; the sandbox row fires this shape at 300)
+    let passed = |s: &str| s == "ok" || s.contains("GasExceeded");
+    let cid = cont_route_with("c86-4", a("jensen.near"));
+    assert_eq!(cont_fire(&mut c, cid, Some(relayer_pk()), with_reg + dcl_gate + own - 1, ops()), "E_GAS");
+    let at = cont_fire(&mut c, cid, Some(relayer_pk()), with_reg + dcl_gate + own, ops());
+    assert!(passed(&at), "{at}");
+    let mut c = with_relayer();
+    let cid_full = cont_route_with("c86-4f", a("jensen.near"));
+    assert_eq!(cont_fire(&mut c, cid_full, Some(relayer_pk()), with_reg + own - 1, ops_max()), "E_GAS");
+    let at = cont_fire(&mut c, cid_full, Some(relayer_pk()), with_reg + own, ops_max());
+    assert!(passed(&at), "{at}");
+    // the bare step (the device's) budgets no registration
+    let mut c = with_relayer();
+    let dev = cont_route_with("c86-4d", a("jensen.near"));
+    let bare = || vec![p(), swap_to("jensen.near")];
+    assert_eq!(cont_fire(&mut c, dev, None, need + own - 1, bare()), "E_GAS");
+    let at = cont_fire(&mut c, dev, None, need + own, bare());
+    assert!(passed(&at), "{at}");
+}
+
+/// C70-58: a continuation fire is live through its route's `pending` (a lock is no mark). The owner releases its Q lock while
+/// the pull's callback is out: when it lands it never sends Q: held, `lock_lost`, nothing in flight after.
+#[test]
+fn c70_58_a_continuation_landing_after_the_release_never_sends_q() {
+    let mut c = with_relayer();
+    let rid = "buy-rl";
+    save_route(rid, &route(RouteKind::IntentsBuy)).unwrap();
+    escrow_add(NEAR / 100);
+    let cid = new_cont(rid);
+    let msg = dcl(&["zec.omft.near|jensen.near|10000"], "jensen.near", 50);
+    let swap = Op::FtTransferCall {
+        token: q(),
+        receiver_id: a("dclv2.ref-labs.near"),
+        amount: U128(1000),
+        msg: msg.clone(),
+        gas: U64(80 * TGAS),
+    };
+    ctx_at(me().as_str(), Some(relayer_pk()), T0 + 1, 100);
+    c.execute_order(
+        U64(cid),
+        crate::tests::out_regs(&c, Some(cid), vec![Op::IntentsPull(pull(q(), 1000)), swap]),
+        None,
+        crate::tests::rev(U64(cid)),
+    );
+    assert_eq!(lock_of(q().as_str()).map(|l| l.0).as_deref(), Some(rid));
+    assert!(crate::upgrade::in_flight(), "the fire is live: its mark (C70-78)");
+    // the window's name the fire gave on_cont_pulled (C70-78)
+    let mark = get_created_receipts()
+        .iter()
+        .flat_map(|r| r.actions.iter())
+        .find_map(|x| match x {
+            MockAction::FunctionCallWeight { method_name, args, .. } if method_name == b"on_cont_pulled" => {
+                near_sdk::serde_json::from_slice::<Value>(args).ok()
+            }
+            _ => None,
+        })
+        .and_then(|v| near_sdk::serde_json::from_value::<U64>(v["mark"].clone()).ok());
+    assert!(mark.is_some(), "the mark rides in the callback args");
+    ctx_at(me().as_str(), None, T0 + 2, 200);
+    release_lock(q().as_str());
+    assert!(crate::upgrade::in_flight(), "a release never ends a live fire");
+    cb_ctx(vec![ok_u(1000)], 201);
+    let leg = ChainLeg::FtTransferCall {
+        token: q(),
+        receiver_id: a("dclv2.ref-labs.near"),
+        amount: U128(1000),
+        msg,
+        gas: U64(80 * TGAS),
+    };
+    c.on_cont_pulled(rid.into(), pull(q(), 1000), Some(leg), None, None, None, mark);
+    assert!(
+        near_sdk::test_utils::get_logs().iter().any(|l| l.contains("route_held") && l.contains("lock_lost")),
+        "held for the lost lock"
+    );
+    assert!(
+        near_sdk::test_utils::get_created_receipts().iter().all(|r| r.receiver_id != q()),
+        "Q never sent"
+    );
+    let r = c.get_route(rid.into()).unwrap();
+    assert_eq!((r.state, r.pending), (RouteState::Held, false));
+    assert!(!crate::upgrade::in_flight(), "and it ended");
+}
+
+// ======================= C70-40: the builder fee on a Chain =======================
+
+const B40: &str = "partner.near";
+
+fn builder_paid() -> u128 {
+    get_created_receipts()
+        .iter()
+        .filter(|r| r.receiver_id == a(B40))
+        .flat_map(|r| r.actions.iter())
+        .map(|x| match x {
+            MockAction::Transfer { deposit, .. } => deposit.as_yoctonear(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// An account whose owner approved `partner.near` at 1%, and a device Chain from it with `builder: {b: B40, f}`
+/// (f 0: no builder).
+fn chain_with_builder(ops: Vec<Op>, f: u32) -> (TradingAccount, ChainSt) {
+    let mut c = account();
+    testing_env!(VMContextBuilder::new()
+        .current_account_id(me())
+        .predecessor_account_id(a("owner.near"))
+        .signer_account_id(a("owner.near"))
+        .attached_deposit(NearToken::from_yoctonear(1))
+        .account_balance(NearToken::from_yoctonear(10 * NEAR))
+        .block_timestamp(T0)
+        .storage_usage(STORAGE_BYTES)
+        .build());
+    c.owner_approve_builder(a(B40), 1_000);
+    input_ctx(&json!({"builder": {"b": B40, "f": f}}), T0 + 1);
+    exec(&mut c, ops, "r1");
+    let st = st_of("r1");
+    (c, st)
+}
+
+/// A Chain buy: the builder's reserve is `f` of leg 1's NEAR (our base), charged pro rata on what leg 1 used and
+/// paid at the settle; its transfer's TGas rides every step (`hop_tgas`). A held Q (leg 2 failed) still pays the
+/// leg-1 charge, as ours; a failed leg 1 pays nothing.
+#[test]
+fn c70_40_chain_buy_charges_the_builder_on_leg1() {
+    let bfee = NEAR * 500 / 100_000;
+    let _ = chain_with_builder(chain_ops(), 0);
+    let plain = cb_gas_of("on_chain_measured");
+    let (mut c, st) = chain_with_builder(chain_ops(), 500);
+    assert_eq!(st.settle.builder.as_ref().map(|b| (b.f, b.fee.0)), Some((500, bfee)));
+    assert_eq!(cb_gas_of("on_chain_measured"), plain + crate::builder::GAS_BUILDER * TGAS);
+    // leg 1 used half of its NEAR
+    cb_ctx(vec![ok_u(0), ok_u(NEAR / 2), ok_u(105)], 101);
+    c.on_chain_measured(st);
+    let st = next_st("on_chain_settled");
+    assert_eq!(st.bcharged.map(|x| x.0), Some(bfee / 2));
+    assert_eq!(cb_gas_of("on_chain_settled"), GAS_CHAIN_SETTLED_CB + crate::builder::GAS_BUILDER * TGAS);
+    cb_ctx(vec![ok_u(105)], 104);
+    c.on_chain_settled(st);
+    assert_eq!(builder_paid(), bfee / 2);
+    assert!(get_logs().iter().any(|l| l.contains("\"settled\"")
+        && l.contains(&format!("\"builder\":\"{B40}\",\"builder_fee\":\"{}\"", bfee / 2))));
+    // leg 2 failed: Q held, the leg-1 charge earned
+    let (mut c, st) = chain_with_builder(chain_ops(), 500);
+    cb_ctx(vec![ok_u(0), ok_u(NEAR), ok_u(105)], 101);
+    c.on_chain_measured(st);
+    let st = next_st("on_chain_settled");
+    cb_ctx(vec![PromiseResult::Failed], 104);
+    c.on_chain_settled(st);
+    assert!(get_logs().iter().any(|l| l.contains("leg2_failed")));
+    assert_eq!(builder_paid(), bfee);
+    // leg 1 failed: nothing
+    let (mut c, st) = chain_with_builder(chain_ops(), 500);
+    cb_ctx(vec![ok_u(0), PromiseResult::Failed, ok_u(0)], 101);
+    c.on_chain_measured(st);
+    assert_eq!(builder_paid(), 0);
+}
+
+/// A Chain sell to NEAR: the builder's reserve is `f` of the min_final bound (our base), earned once leg 2
+/// delivered NEAR, as ours.
+#[test]
+fn c70_40_chain_sell_charges_the_builder_on_min_final() {
+    let (mut c, st) = chain_with_builder(vec![Op::Chain(Box::new(chain_sell161()))], 200);
+    let bfee = 95 * NEAR * 200 / 100_000;
+    assert_eq!(st.settle.builder.as_ref().map(|b| b.fee.0), Some(bfee));
+    assert_eq!(st.settle.counted.0, 0);
+    cb_ctx(vec![ok_u(7), ok_u(5_000), ok_u(7 + 105)], 101);
+    c.on_chain_measured(st);
+    let st = next_st("on_chain_settled");
+    assert_eq!(st.bcharged.map(|x| x.0), Some(0), "nothing on leg 1 (not the NEAR leg)");
+    cb_ctx(vec![ok_u(105)], 104);
+    c.on_chain_settled(st);
+    assert_eq!(builder_paid(), bfee);
+}
+
+// ======================= C70-42 slice B, B0 (L2): leg_used, one arm per leg kind =======================
+
+/// `leg` run as a continuation's swap of 1,000 Q with `res` as its result: the route's (state, spent).
+fn leg_swapped(leg: ChainLeg, res: PromiseResult) -> (RouteState, u128) {
+    let mut c = with_relayer();
+    let rid = "b0-leg-used";
+    save_route(rid, &route(RouteKind::IntentsBuy)).unwrap();
+    cb_ctx(vec![res], 102);
+    c.on_cont_swapped(rid.into(), U128(1000), leg, None, None);
+    let r = c.get_route(rid.into()).unwrap();
+    (r.state, r.spent.0)
+}
+
+/// L2 (plan §0): a typed Rhea leg (classic or DCL) reports what it used (`ft_resolve_transfer`); a resolve of "0" is
+/// used 0, never the leg's whole amount (the `_ => false` arm), so a refused leg is held, not counted as spent.
+#[test]
+fn leg_used_rhea_zero() {
+    let rhea = ChainLeg::RheaSwap {
+        dex: a("v2.ref-finance.near"),
+        hops: vec![RheaPathHop { pool_id: 6065, token_out: a("jensen.near") }],
+        gas: U64(80 * TGAS),
+    };
+    let dcl = ChainLeg::DclSwap {
+        dex: a("dclv2.ref-labs.near"),
+        pool_ids: vec!["zec.omft.near|jensen.near|10000".into()],
+        gas: U64(80 * TGAS),
+    };
+    for leg in [rhea, dcl] {
+        assert_eq!(leg_swapped(leg.clone(), ok_u(0)), (RouteState::Held, 0), "{leg:?}: resolve 0");
+        assert_eq!(leg_swapped(leg.clone(), ok_u(400)), (RouteState::Held, 400), "{leg:?}: resolve 400");
+        assert_eq!(leg_swapped(leg.clone(), ok_u(1000)), (RouteState::Done, 1000), "{leg:?}: resolve all");
+    }
+}
+
+/// L2 (plan §0): a native Plach buy (`deposit_near`) returns `()`: a success is the full amount, a failed receipt 0.
+/// A pin, green at the base too: every caller maps a failed result to 0 before `leg_used` (exec.rs on_chain_measured,
+/// on_chain_settled, on_cont_swapped); the exhaustive arm keeps it all-or-nothing.
+#[test]
+fn leg_used_plach_near_err() {
+    let leg = ChainLeg::PlachDepositNear {
+        dex: a("dex.intear.near"),
+        amount: U128(1000),
+        msg: String::new(),
+        gas: U64(80 * TGAS),
+    };
+    assert_eq!(leg_swapped(leg.clone(), PromiseResult::Failed), (RouteState::Held, 0));
+    assert_eq!(leg_swapped(leg, PromiseResult::Successful(vec![])), (RouteState::Done, 1000));
+}
+
+/// UNR-D-18 (c): Relayer continuation targeting `RheaDcl` with `StorageDeposit` < `MAX_STORAGE_DEPOSIT`
+/// gates `on_cont_pulled` through `out.storage_balance_of(me)` -> `on_cont_dcl_checked`.
+#[test]
+fn unr_d_18_dcl_continuation_storage_gate() {
+    let mut c = with_relayer();
+    let rid = "dcl-cont-gate";
+    let cid = cont_route_with(rid, a("jensen.near"));
+    let ops = vec![Op::IntentsPull(pull(q(), 1000)), cont_reg("jensen.near", 0), swap_to("jensen.near")];
+    assert_eq!(cont_fire(&mut c, cid, Some(relayer_pk()), 300, ops), "ok");
+    assert_ne!(load_route(rid).unwrap().state, RouteState::Expired);
+    let leg = ChainLeg::FtTransferCall {
+        token: q(),
+        receiver_id: a("dclv2.ref-labs.near"),
+        amount: U128(1000),
+        msg: dcl(&["zec.omft.near|jensen.near|10000"], "jensen.near", 50),
+        gas: U64(80 * TGAS),
+    };
+    cb_ctx(vec![ok_u(1000)], 101);
+    c.on_cont_pulled(rid.into(), pull(q(), 1000), Some(leg.clone()), None, None, None, None);
+    // Scheduled storage_balance_of -> on_cont_dcl_checked, NOT DCL swap yet
+    let rs = get_created_receipts();
+    assert!(rs.iter().any(|r| r.receiver_id == a("jensen.near")));
+    assert!(!rs.iter().any(|r| r.receiver_id == q()));
+    // Unregistered ("null") => Held("output_unregistered"), Q unlocked
+    cb_ctx(vec![PromiseResult::Successful(b"null".to_vec())], 102);
+    c.on_cont_dcl_checked(rid.into(), U128(1000), leg.clone(), None, None);
+    let r = c.get_route(rid.into()).unwrap();
+    assert_eq!(r.state, RouteState::Held);
+    assert!(c.get_q_lock(q()).is_none());
+    assert!(!get_created_receipts().iter().any(|r| r.receiver_id == q()));
+
+    // Registered ("{...}") => schedules Q -> DCL ft_transfer_call + on_cont_swapped
+    let rid2 = "dcl-cont-gate-ok";
+    let cid2 = cont_route_with(rid2, a("jensen.near"));
+    let ops2 = vec![Op::IntentsPull(pull(q(), 1000)), cont_reg("jensen.near", 0), swap_to("jensen.near")];
+    assert_eq!(cont_fire(&mut c, cid2, Some(relayer_pk()), 300, ops2), "ok");
+    cb_ctx(vec![ok_u(1000)], 103);
+    c.on_cont_pulled(rid2.into(), pull(q(), 1000), Some(leg.clone()), None, None, None, None);
+    cb_ctx(vec![PromiseResult::Successful(br#"{"total":"1","available":"0"}"#.to_vec())], 104);
+    c.on_cont_dcl_checked(rid2.into(), U128(1000), leg, None, None);
+    assert!(get_created_receipts().iter().any(|r| r.receiver_id == q()));
+}
+
+/// UNR-D-18 (d): Continuation rejects non-required zero `StorageDeposit`, persists MS6 side cap across
+/// continuation fires (`rf.save` after `reg` checks), and drops excess positive `reg` cleanly to `None`.
+#[test]
+fn unr_d_18_cont_storage_validation_and_rf_persistence() {
+    let mut c = with_relayer();
+    let cid = cont_route_with("cont-ms6", wrap());
+    // Non-required zero amount (wNEAR output needs no registration) -> E_BAD_OP
+    let bad_zero = vec![Op::IntentsPull(pull(q(), 1000)), cont_reg("wrap.near", 0), swap_to("wrap.near")];
+    assert_eq!(cont_fire(&mut c, cid, Some(relayer_pk()), 300, bad_zero), "E_BAD_OP");
+
+    // Reset route for clean fires; positive reg persists in Rf and drops cleanly past limit 2
+    let mut r = route(RouteKind::IntentsBuy);
+    if let Some(t) = r.cont.as_mut() {
+        t.token_out = a("jensen.near");
+        t.dexes = vec![a("v2.ref-finance.near")];
+    }
+    save_route("cont-ms6-loop", &r).unwrap();
+    let cid = new_cont("cont-ms6-loop");
+    let rhea_msg = classic(1, "zec.omft.near", "jensen.near", None, 50);
+    let rhea_swap = Op::FtTransferCall {
+        token: q(),
+        receiver_id: a("v2.ref-finance.near"),
+        amount: U128(1000),
+        msg: rhea_msg.clone(),
+        gas: U64(80 * TGAS),
+    };
+    let rhea_leg = ChainLeg::FtTransferCall {
+        token: q(),
+        receiver_id: a("v2.ref-finance.near"),
+        amount: U128(1000),
+        msg: rhea_msg,
+        gas: U64(80 * TGAS),
+    };
+    for i in 0..3u64 {
+        let res = cont_fire(
+            &mut c,
+            cid,
+            Some(relayer_pk()),
+            300,
+            vec![
+                Op::IntentsPull(pull(q(), 1000)),
+                cont_reg("jensen.near", crate::MAX_STORAGE_DEPOSIT),
+                rhea_swap.clone(),
+            ],
+        );
+        assert_eq!(res, "ok", "fire {i}");
+        let regs = get_created_receipts().iter().filter(|rc| rc.receiver_id == a("jensen.near")).count();
+        assert_eq!(regs, usize::from(i < 2), "fire {i}: positive reg dropped past limit 2");
+        if i == 2 {
+            assert!(get_logs().iter().any(|l| l.contains("side_deposit_skipped")));
+        }
+        cb_ctx(vec![PromiseResult::Failed], 101 + i);
+        c.on_cont_pulled(
+            "cont-ms6-loop".into(),
+            pull(q(), 1000),
+            Some(rhea_leg.clone()),
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+    assert_eq!(crate::fires::Rf::load(cid).side, vec![(a("jensen.near"), 2)]);
+}
+
+/// UNR-D-12: `Op::Chain` with `leg2 = PlachSwap` paying `nep141:<wrap>` sets `FeeHop::Wnear`, and
+/// `check_route` refuses `Op::Route` `PlachSwap` to `nep141:<wrap>` at `to == 0`.
+#[test]
+fn unr_d_12_chain_plach_wnear_and_route_plach_wnear_refused() {
+    use crate::chain::route::{check_route, LegIn, RouteLayer, RouteLeg, RouteOp};
+    let (m, w, al, r) = (me(), wrap(), allow(), a("fees.near"));
+    let e = env_at(&m, &w, &al, &r, T0);
+    let ro = RouteOp {
+        token_in: q(),
+        amount: U128(1000),
+        token_out: wrap(),
+        min_final: U128(50),
+        layers: vec![RouteLayer {
+            legs: vec![RouteLeg {
+                leg: ChainLeg::PlachSwap {
+                    dex: a("dex.intear.near"),
+                    swaps: vec![PlachHop {
+                        dex_id: "slimedragon.near/xyk".into(),
+                        message: "AQAAAA==".into(),
+                        asset_in: "nep141:zec.omft.near".into(),
+                        asset_out: "nep141:wrap.near".into(),
+                    }],
+                    min_out: U128(0),
+                    gas: U64(80 * TGAS),
+                },
+                from: 0,
+                to: 0,
+                input: LegIn::Exact { amount: U128(1000), min_out: U128(50) },
+            }],
+            mids: vec![],
+        }],
+    };
+    assert_eq!(check_route(&e, &ro), Err(crate::chain::route::E_ROUTE_SHAPE));
+
+    let mut c = account();
+    let ch = Chain {
+        leg1: ChainLeg::FtTransferCall {
+            token: a("meme.near"),
+            receiver_id: a("v2.ref-finance.near"),
+            amount: U128(1000),
+            msg: classic(1, "meme.near", "zec.omft.near", None, 100),
+            gas: U64(80 * TGAS),
+        },
+        leg2: ChainLeg::PlachSwap {
+            dex: a("dex.intear.near"),
+            swaps: vec![PlachHop {
+                dex_id: "slimedragon.near/xyk".into(),
+                message: "AQAAAA==".into(),
+                asset_in: "nep141:zec.omft.near".into(),
+                asset_out: "nep141:wrap.near".into(),
+            }],
+            min_out: U128(95 * NEAR),
+            gas: U64(80 * TGAS),
+        },
+        q: q(),
+        min_mid: U128(100),
+        max_mid: U128(200),
+        min_final: U128(95 * NEAR),
+    };
+    ctx161(LOW161, crate::tests::MOCK_PREPAID_TGAS, 100, vec![]);
+    c.execute(
+        vec![Op::StorageDeposit { token: q(), amount: U128(0) }, Op::Chain(Box::new(ch))],
+        "ch-plach-wnear".into(),
+        U64(T0 + 60 * NS_PER_SEC),
+        U128(NEAR),
+    );
+    let st = st_of("ch-plach-wnear");
+    assert_eq!(st.settle.fee_hop, Some(crate::FeeHop::Wnear));
+}
+
+/// UNR-D-13: `on_route_layer` kills middle `m` when `fl.mids[m] == 0` even if `after - before > 0`.
+#[test]
+fn unr_d_13_on_route_layer_kills_zero_mid_even_with_credited() {
+    use crate::chain::route::{LegIn, RouteLayer, RouteLeg, RouteMid, RouteOp};
+    let mut c = account();
+    let ro = RouteOp {
+        token_in: wrap(),
+        amount: U128(1000),
+        token_out: a("jensen.near"),
+        min_final: U128(75),
+        layers: vec![
+            RouteLayer {
+                legs: vec![
+                    RouteLeg {
+                        leg: ChainLeg::DclSwap {
+                            dex: a("dclv2.ref-labs.near"),
+                            pool_ids: vec!["wrap.near|jensen.near|2000".into()],
+                            gas: U64(80 * TGAS),
+                        },
+                        from: 0,
+                        to: 0,
+                        input: LegIn::Exact { amount: U128(500), min_out: U128(25) },
+                    },
+                    RouteLeg {
+                        leg: ChainLeg::RheaSwap {
+                            dex: a("v2.ref-finance.near"),
+                            hops: vec![RheaPathHop { pool_id: 1, token_out: a("usdc.near") }],
+                            gas: U64(80 * TGAS),
+                        },
+                        from: 0,
+                        to: 1,
+                        input: LegIn::Exact { amount: U128(500), min_out: U128(100) },
+                    },
+                ],
+                mids: vec![RouteMid { token: a("usdc.near"), min_mid: U128(100), max_mid: U128(200) }],
+            },
+            RouteLayer {
+                legs: vec![RouteLeg {
+                    leg: ChainLeg::PlachSwap {
+                        dex: a("dex.intear.near"),
+                        swaps: vec![PlachHop {
+                            dex_id: "slimedragon.near/xyk".into(),
+                            message: "AQAAAA==".into(),
+                            asset_in: "nep141:usdc.near".into(),
+                            asset_out: "nep141:jensen.near".into(),
+                        }],
+                        min_out: U128(0),
+                        gas: U64(80 * TGAS),
+                    },
+                    from: 1,
+                    to: 0,
+                    input: LegIn::Share {
+                        bps: 10_000,
+                        rate: crate::chain::ChainRate { out: U128(1), per: U128(2) },
+                    },
+                }],
+                mids: vec![],
+            },
+        ],
+    };
+    ctx_at(me().as_str(), None, T0 + 1, 100);
+    c.execute(
+        vec![
+            Op::NearDeposit { amount: U128(1000) },
+            Op::StorageDeposit { token: a("usdc.near"), amount: U128(0) },
+            Op::StorageDeposit { token: a("jensen.near"), amount: U128(0) },
+            Op::Route(Box::new(ro)),
+        ],
+        "r-d13".into(),
+        U64(T0 + 60 * NS_PER_SEC),
+        U128(2 * NEAR),
+    );
+    let rs = get_created_receipts();
+    let r = rs
+        .iter()
+        .find(|r| r.receiver_id == me() && matches!(&r.actions[0], MockAction::FunctionCallWeight { method_name, .. } if method_name == b"on_route_layer"))
+        .unwrap();
+    let st: crate::chain::exec::RouteSt = match &r.actions[0] {
+        MockAction::FunctionCallWeight { args, .. } => near_sdk::borsh::from_slice(args).unwrap(),
+        _ => unreachable!(),
+    };
+    // before=0, leg 0 (to=0) used=500, leg 1 (to=mid 1) failed (used=0 -> fl.mids[0] == 0), after=150 (unrelated inflow)
+    cb_ctx(vec![ok_u(0), ok_u(500), PromiseResult::Failed, ok_u(150)], 101);
+    c.on_route_layer(st);
+    assert!(get_logs().iter().any(|l| l.contains("not_delivered")), "{:?}", get_logs());
+    assert!(!get_created_receipts().iter().any(|r| r.receiver_id == a("usdc.near") && r.actions.iter().any(|x| matches!(x, MockAction::FunctionCallWeight { method_name, .. } if method_name == b"ft_transfer_call"))));
+}
+
+/// UNR-D-14: `!in_place` partial rebase scales `o_min` pro rata (`used1 / amount_in`), and
+/// `orders_full` allocates a unique non-colliding `held_rid` leaving original order intact.
+#[test]
+fn unr_d_14_partial_rebase_and_orders_full_disambiguates_held_rid() {
+    use crate::platform::model::L_MAX_OPEN_ORDERS;
+    use crate::platform::records::{Px, K_PX};
+
+    let mut c = with_relayer();
+    let via_args = json!({
+        "token_in": "wrap.near",
+        "token_out": "jensen.near",
+        "amount_in": NEAR.to_string(),
+        "min_out": "100",
+        "trigger_meta": "",
+        "expires_at_ns": (T0 + 3_600 * NS_PER_SEC).to_string(),
+        "dexes": ["v2.ref-finance.near", "dclv2.ref-labs.near"],
+        "via": {
+            "q": "zec.omft.near",
+            "leg1_dex": "v2.ref-finance.near",
+            "leg2_dex": "dclv2.ref-labs.near",
+            "min_mid": "100",
+            "max_mid": "200"
+        }
+    });
+    input_ctx(&via_args, T0 + 1);
+    let id = c.place_order(
+        wrap(),
+        a("jensen.near"),
+        U128(NEAR),
+        U128(100),
+        String::new(),
+        U64(T0 + 3_600 * NS_PER_SEC),
+        vec![a("v2.ref-finance.near"), a("dclv2.ref-labs.near")],
+    );
+    let ch = chain(100, 200, 100);
+    let mut st = ChainSt {
+        settle: crate::SettleArgs {
+            client_order_id: format!("order:{}", id.0),
+            amount: U128(NEAR),
+            counted: U128(NEAR),
+            fee: U128(NEAR / 100),
+            day_start: U64(0),
+            order_id: Some(id),
+            relayer_week: None,
+            relayer_counted: None,
+            proof: Some("wrap".into()),
+            relayer_gas: None,
+            fee_bps: None,
+            native_trade: Some(false),
+            no_reduce: None,
+            wrapped: None,
+            wrap_separate: None,
+            fee_hop: None,
+            fire_gas: None,
+            mark: None,
+            builder: None,
+            unwrap_out: None,
+            route: None,
+            auto_unwrap: None,
+        },
+        chain: ch,
+        rid: format!("order:{}", id.0),
+        before: Some(U128(0)),
+        liquid: None,
+        allowance: None,
+        venues: None,
+        skip: None,
+        rate: None,
+        charged: None,
+        used1: Some(U128(NEAR / 2)),
+        credited: Some(U128(100)),
+        delta: Some(U128(100)),
+        lock_in: None,
+        bcharged: None,
+    };
+    cb_ctx(vec![], 101);
+    let (h1, in_place1) = c.rebase_order(&st, 100, "leg2_failed");
+    assert!(!in_place1);
+    assert_eq!(h1, format!("order:{}", id.0 + 1));
+    assert_eq!(c.get_order(U64(id.0 + 1)).unwrap().order.min_out.0, 50, "scaled 100 * 0.5 / 1 = 50");
+
+    // orders_full with tight limit=2 (id and id+1 already open): disambiguates held_rid
+    let mut px = Px::empty(0);
+    px.limits[L_MAX_OPEN_ORDERS] = 2;
+    env::storage_write(K_PX, &near_sdk::borsh::to_vec(&px).unwrap());
+    st.used1 = Some(U128(NEAR / 4));
+    let (h_full, in_place2) = c.rebase_order(&st, 100, "leg2_failed");
+    assert!(!in_place2);
+    assert_eq!(h_full, format!("order:{}:h101", id.0));
+    save_route(&h_full, &route(RouteKind::Chain)).unwrap();
+    let (h_full2, in_place3) = c.rebase_order(&st, 100, "leg2_failed");
+    assert!(!in_place3);
+    assert_eq!(h_full2, format!("order:{}:h101:1", id.0));
+}
+
+/// UNR-D-15: `route_end` charges builder when `fee == 0 && builder.is_some()` on a sell route.
+#[test]
+fn unr_d_15_route_end_builder_when_fee_zero() {
+    use crate::chain::route::{LegIn, RouteLayer, RouteLeg, RouteOp};
+    let mut c = account();
+    testing_env!(VMContextBuilder::new()
+        .current_account_id(me())
+        .predecessor_account_id(a("owner.near"))
+        .signer_account_id(a("owner.near"))
+        .attached_deposit(NearToken::from_yoctonear(1))
+        .account_balance(NearToken::from_yoctonear(10 * NEAR))
+        .block_timestamp(T0)
+        .storage_usage(STORAGE_BYTES)
+        .build());
+    c.owner_approve_builder(a(B40), 1_000);
+    c.fee.fee_bps = 0;
+    let ro = RouteOp {
+        token_in: a("meme.near"),
+        amount: U128(1000),
+        token_out: wrap(),
+        min_final: U128(10 * NEAR),
+        layers: vec![RouteLayer {
+            legs: vec![
+                RouteLeg {
+                    leg: ChainLeg::RheaSwap {
+                        dex: a("v2.ref-finance.near"),
+                        hops: vec![RheaPathHop { pool_id: 1, token_out: wrap() }],
+                        gas: U64(80 * TGAS),
+                    },
+                    from: 0,
+                    to: 0,
+                    input: LegIn::Exact { amount: U128(500), min_out: U128(5 * NEAR) },
+                },
+                RouteLeg {
+                    leg: ChainLeg::DclSwap {
+                        dex: a("dclv2.ref-labs.near"),
+                        pool_ids: vec!["meme.near|wrap.near|2000".into()],
+                        gas: U64(80 * TGAS),
+                    },
+                    from: 0,
+                    to: 0,
+                    input: LegIn::Exact { amount: U128(500), min_out: U128(5 * NEAR) },
+                },
+            ],
+            mids: vec![],
+        }],
+    };
+    input_ctx(&json!({"builder": {"b": B40, "f": 500}}), T0 + 1);
+    exec(&mut c, vec![Op::Route(Box::new(ro))], "r-b-zero");
+    let rs = get_created_receipts();
+    let r = rs
+        .iter()
+        .find(|r| r.receiver_id == me() && matches!(&r.actions[0], MockAction::FunctionCallWeight { method_name, .. } if method_name == b"on_route_settled"))
+        .unwrap();
+    let st: crate::chain::exec::RouteSt = match &r.actions[0] {
+        MockAction::FunctionCallWeight { args, .. } => near_sdk::borsh::from_slice(args).unwrap(),
+        _ => unreachable!(),
+    };
+    cb_ctx(vec![ok_u(500), ok_u(500)], 101);
+    c.on_route_settled(st);
+    assert_eq!(builder_paid(), 10 * NEAR * 500 / 100_000);
+}
+
+/// UNR-D-16: `SeenOrders::insert` rejects control chars and `close_expired` bounds escaped IDs <= 12,000 B.
+#[test]
+fn unr_d_16_seen_orders_control_chars_and_close_expired_bytes_bound() {
+    let mut s = crate::policy::SeenOrders::default();
+    assert_eq!(s.insert("bad\nid".into(), T0 + 100, T0), Err("E_BAD_ORDER_ID"));
+    assert_eq!(s.insert("bad\x00id".into(), T0 + 100, T0), Err("E_BAD_ORDER_ID"));
+    assert_eq!(s.insert("bad\x7fid".into(), T0 + 100, T0), Err("E_BAD_ORDER_ID"));
+    assert_eq!(s.insert("ok-é-1".into(), T0 + 100, T0), Ok(()));
+
+    let _c = account();
+    ctx_at(me().as_str(), None, T0, 100);
+    for i in 0..16usize {
+        let mut r = route(RouteKind::IntentsBuy);
+        r.fee_escrow = U128(0);
+        r.cont_deadline_ns = U64(T0 + 1);
+        r.quote_deadline_ns = U64(T0 + 1);
+        let id = format!("r{i:01023}");
+        save_route(&id, &r).unwrap();
+    }
+    testing_env!(VMContextBuilder::new()
+        .current_account_id(me())
+        .predecessor_account_id(me())
+        .signer_account_id(me())
+        .account_balance(NearToken::from_yoctonear(10 * NEAR))
+        .block_timestamp(T0 + ROUTE_EXPIRY_GRACE_NS + 10)
+        .block_height(101)
+        .storage_usage(100_000)
+        .prepaid_gas(Gas::from_tgas(crate::tests::MOCK_PREPAID_TGAS))
+        .build());
+    let n = close_expired(&a("fees.near"), 1_000, 0, 0, 0);
+    assert!(n > 0 && n < 16, "closed={n} must stop at 12,000 B bound");
+    let ev = get_logs().into_iter().find(|l| l.contains("routes_expired")).unwrap();
+    assert!(ev.len() < 16_000);
+    assert!(!ev.contains("\"remaining\":0"));
+}
+
+/// UNR-D-19: `on_cont_pulled` holds `"reserve"` cleanly when free liquid < `native_out`.
+#[test]
+fn unr_d_19_cont_pulled_reserve_holds_cleanly() {
+    let mut c = with_relayer();
+    let rid = "d19-cont";
+    let cid = cont_route_with(rid, a("jensen.near"));
+    assert_eq!(
+        cont_fire(
+            &mut c,
+            cid,
+            Some(relayer_pk()),
+            300,
+            vec![
+                Op::IntentsPull(pull(q(), 1000)),
+                cont_reg("jensen.near", crate::policy::MAX_STORAGE_DEPOSIT),
+                swap_to("jensen.near"),
+            ],
+        ),
+        "ok"
+    );
+    let leg = ChainLeg::PlachDepositNear {
+        dex: a("dex.intear.near"),
+        amount: U128(5 * NEAR),
+        msg: String::new(),
+        gas: U64(80 * TGAS),
+    };
+    // Low liquid balance (< 5 NEAR + RESERVE)
+    testing_env!(
+        VMContextBuilder::new()
+            .current_account_id(me())
+            .predecessor_account_id(me())
+            .signer_account_id(me())
+            .account_balance(NearToken::from_yoctonear(
+                STORAGE_BYTES as u128 * 10_000_000_000_000_000_000 + crate::RESERVE + 100_000
+            ))
+            .block_timestamp(T0 + 10)
+            .block_height(101)
+            .storage_usage(STORAGE_BYTES)
+            .prepaid_gas(Gas::from_tgas(crate::tests::MOCK_PREPAID_TGAS))
+            .build(),
+        near_sdk::test_vm_config(),
+        near_sdk::RuntimeFeesConfig::test(),
+        Default::default(),
+        vec![ok_u(1000)],
+    );
+    c.on_cont_pulled(rid.into(), pull(q(), 1000), Some(leg), None, None, None, None);
+    assert_eq!(c.get_route(rid.into()).unwrap().state, RouteState::Held);
+    assert!(get_logs().iter().any(|l| l.contains("\"reason\":\"reserve\"")));
+    assert!(c.get_q_lock(q()).is_none());
+}
+
+/// UNR-D-21: `on_kelytra_registered` with real `DexKind::Kelytra` entry and locked `token_in`
+/// aborts cleanly without sending `ft_transfer_call` deposit.
+#[test]
+fn unr_d_21_kelytra_registered_aborts_if_token_in_busy() {
+    ctx_at("tt.near", None, 0, 100);
+    near_sdk::mock::with_mocked_blockchain(|b| {
+        b.take_storage();
+    });
+    testing_env!(VMContextBuilder::new()
+        .current_account_id(me())
+        .predecessor_account_id(a("tt.near"))
+        .signer_account_id(a("tt.near"))
+        .account_balance(NearToken::from_yoctonear(10 * NEAR))
+        .block_timestamp(T0)
+        .storage_usage(STORAGE_BYTES)
+        .build());
+    let mut c = TradingAccount::init(
+        a("owner.near"),
+        FeeConfig { fee_bps: 100, fee_recipient: a("fees.near") },
+        Caps { max_trade_yocto: U128(2 * NEAR), daily_cap_yocto: U128(5 * NEAR) },
+        vec![Dex { id: a("kel.near"), kind: DexKind::Kelytra }],
+        wrap(),
+        None,
+        None,
+        None,
+    );
+    ctx_at(me().as_str(), None, T0 + 1, 100);
+    lock("t0.kel.near", "other-route");
+    let settle = crate::SettleArgs {
+        client_order_id: "kel-busy".into(),
+        amount: U128(1000),
+        counted: U128(0),
+        fee: U128(0),
+        day_start: U64(0),
+        order_id: None,
+        relayer_week: None,
+        relayer_counted: None,
+        proof: Some("token".into()),
+        relayer_gas: None,
+        fee_bps: None,
+        native_trade: Some(false),
+        no_reduce: None,
+        wrapped: None,
+        wrap_separate: None,
+        fee_hop: None,
+        fire_gas: None,
+        mark: None,
+        builder: None,
+        unwrap_out: None,
+        route: None,
+        auto_unwrap: None,
+    };
+    let k = crate::venues::kelytra::KelArgs {
+        buy: false,
+        launch: U64(0),
+        min_out: U128(10),
+        dex: 0,
+        ex: Some(a("kel.near")),
+    };
+    cb_ctx(vec![PromiseResult::Successful(vec![])], 101);
+    c.on_kelytra_registered(settle, k);
+    assert!(get_created_receipts().is_empty(), "must abort before deposit when t0.kel.near locked");
+}
+
+/// UNR-D-31: `abandon_reserving` pre-checks sell-fee reserve before mutating route state or escrow.
+#[test]
+fn unr_d_31_abandon_reserving_reserve_precheck() {
+    let mut c = account();
+    let mut r = route(RouteKind::IntentsSell);
+    r.q_min = U128(100 * NEAR);
+    save_route("r-sell-res", &r).unwrap();
+    save_sell_fee("r-sell-res", Some(100));
+    testing_env!(VMContextBuilder::new()
+        .current_account_id(me())
+        .predecessor_account_id(a("owner.near"))
+        .signer_account_id(a("owner.near"))
+        .attached_deposit(NearToken::from_yoctonear(1))
+        .account_balance(NearToken::from_yoctonear(crate::RESERVE + 100))
+        .block_timestamp(T0 + 10)
+        .storage_usage(0)
+        .build());
+    let err = panics(std::panic::AssertUnwindSafe(|| {
+        c.owner_withdraw_from_intents(q(), U128(1000), Some(true));
+    }));
+    assert_eq!(err, "E_RESERVE");
+    assert_eq!(load_route("r-sell-res").unwrap().state, RouteState::Funded);
 }

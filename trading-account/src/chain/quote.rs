@@ -30,6 +30,8 @@ pub struct Rules<'a> {
     pub dest: &'a str,
     pub flex: bool,
     pub now_ns: u64,
+    /// v1.7 (T10): the most the quote may be old (the owner's route terms; default 60 s)
+    pub max_age_ns: u64,
 }
 
 /// Signature + every field rule. The signature is over the exact bytes (never re-canonicalized).
@@ -81,7 +83,7 @@ pub fn check_fields(signed: &str, r: &Rules) -> Result<Checked, &'static str> {
     if deadline <= r.now_ns.saturating_add(intents::MIN_DEADLINE_LEAD_NS) {
         return Err("E_QUOTE_EXPIRED");
     }
-    if issued.saturating_add(TRADE_QUOTE_MAX_AGE_NS) < r.now_ns
+    if issued.saturating_add(r.max_age_ns) < r.now_ns
         || issued > r.now_ns.saturating_add(intents::QUOTE_FUTURE_SKEW_NS)
     {
         return Err("E_QUOTE_DEADLINE");
@@ -103,8 +105,9 @@ pub fn check_fields(signed: &str, r: &Rules) -> Result<Checked, &'static str> {
     })
 }
 
+/// v1.6.1: the owner's keys, else the compiled-in default (never E_ONECLICK_UNSET).
 fn keys() -> Result<Vec<String>, &'static str> {
-    Ok(intents::oneclick().ok_or("E_ONECLICK_UNSET")?.keys)
+    Ok(intents::effective_oneclick().keys)
 }
 
 fn fresh_addr(c: &Checked, now: u64) -> Result<(), &'static str> {
@@ -114,11 +117,45 @@ fn fresh_addr(c: &Checked, now: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Buy: wNEAR -> Q, EXACT_INPUT.
-pub fn check_buy(e: &super::Env, signed: &str, sig: &str, q: &AccountId) -> Result<Checked, &'static str> {
-    let r =
-        Rules { me: e.me.as_str(), origin: e.wrap.as_str(), dest: q.as_str(), flex: false, now_ns: e.now_ns };
+/// v1.7 (A-09, UNR-C-08): how long a trade quote's replay marker lives: past its issue time + the
+/// quote age's ceiling (T10: 300 s, whatever the owner sets now or later) + the future skew
+/// `check_fields` allows, every replay fails E_QUOTE_DEADLINE, so the marker can go then (+ the
+/// withdraw path's margin), not ~73 h later at the signed deadline: the shared 128 slots hold
+/// about 70 min of trade quotes.
+pub fn trade_marker_keep(issued_ns: u64) -> u64 {
+    issued_ns
+        .saturating_add(u64::from(super::QUOTE_AGE_MAX_S) * 1_000_000_000)
+        .saturating_add(intents::QUOTE_FUTURE_SKEW_NS)
+        .saturating_add(intents::USED_QUOTE_MARGIN_NS)
+}
+
+/// v1.7 (A-03): `max_quote_deadline_h` (a limit: default and floor 75 h, ceiling 168 h) in ns.
+pub fn deadline_cap_ns(hours: u128) -> u64 {
+    u64::try_from(hours).unwrap_or(u64::MAX).saturating_mul(3_600 * 1_000_000_000)
+}
+
+/// Buy: wNEAR -> Q, EXACT_INPUT. v1.7 (A-03, UNR-C-02): the signed deadline is at most `cap_ns`
+/// (`max_quote_deadline_h`) after funding (now): E_QUOTE_TOO_FAR. The route then holds it, so its
+/// refund pull is reachable before it expires (`Route::expires_at`).
+pub fn check_buy(
+    e: &super::Env,
+    signed: &str,
+    sig: &str,
+    q: &AccountId,
+    cap_ns: u64,
+) -> Result<Checked, &'static str> {
+    let r = Rules {
+        me: e.me.as_str(),
+        origin: e.wrap.as_str(),
+        dest: q.as_str(),
+        flex: false,
+        now_ns: e.now_ns,
+        max_age_ns: super::route_terms().0,
+    };
     let c = check(signed, sig, &keys()?, &r)?;
+    if c.deadline_ns > e.now_ns.saturating_add(cap_ns) {
+        return Err("E_QUOTE_TOO_FAR");
+    }
     fresh_addr(&c, e.now_ns)?;
     Ok(c)
 }
@@ -133,13 +170,23 @@ pub fn check_sell(
     min_mid: u128,
     min_final: u128,
 ) -> Result<Checked, &'static str> {
-    let r =
-        Rules { me: e.me.as_str(), origin: q.as_str(), dest: e.wrap.as_str(), flex: true, now_ns: e.now_ns };
+    let r = Rules {
+        me: e.me.as_str(),
+        origin: q.as_str(),
+        dest: e.wrap.as_str(),
+        flex: true,
+        now_ns: e.now_ns,
+        max_age_ns: super::route_terms().0,
+    };
     let c = check(signed, sig, &keys()?, &r)?;
     if c.amount < min_mid || c.min_amount_out < min_final {
         return Err(M);
     }
     fresh_addr(&c, e.now_ns)?;
+    // v1.7 (A-09): the marker taken after leg 1 must fit: refused here, before anything moved
+    if !intents::quote_room(e.now_ns) {
+        return Err("E_QUOTES_FULL");
+    }
     Ok(c)
 }
 

@@ -64,7 +64,7 @@ fn factory(signed: bool) -> Factory {
         Some(U64(0)), // no code timelock: set_code_hash is effective at once (timelock tests below)
     );
     set("admin.near", 1);
-    f.set_code_hash([7u8; 32].into(), Some(signed));
+    f.set_code_hash([7u8; 32].into(), Some(signed), None);
     f
 }
 
@@ -152,11 +152,11 @@ fn approved_hashes_follow_the_signed_flag() {
     let mut f = factory(false);
     assert!(f.get_approved_code_hashes().is_empty());
     set("admin.near", 1);
-    f.set_code_hash([8u8; 32].into(), Some(true));
+    f.set_code_hash([8u8; 32].into(), Some(true), None);
     assert_eq!(f.get_approved_code_hashes(), vec![Base58CryptoHash::from([8u8; 32])]);
     // a hash set without the flag (the 1.2.0 call shape) clears it
     set("admin.near", 1);
-    f.set_code_hash([9u8; 32].into(), None);
+    f.set_code_hash([9u8; 32].into(), None, None);
     assert!(f.get_approved_code_hashes().is_empty());
     assert!(!f.get_signed_config().signed_code);
     assert_eq!(f.get_config().code_hash, Base58CryptoHash::from([9u8; 32]));
@@ -166,7 +166,7 @@ fn approved_hashes_follow_the_signed_flag() {
 fn admin_setters_need_admin_and_one_yocto() {
     let mut f = factory(true);
     set("mallory.near", 1);
-    assert_code("E_NOT_ADMIN", || f.set_code_hash([1u8; 32].into(), Some(true)));
+    assert_code("E_NOT_ADMIN", || f.set_code_hash([1u8; 32].into(), Some(true), None));
     set("mallory.near", 1);
     assert_code("E_NOT_ADMIN", || f.set_verifier(aid("evil.near")));
     set("admin.near", 0);
@@ -262,7 +262,11 @@ fn precommit_negatives() {
         (msg(&[]), "E_BAD_KEYS"),
         (msg(&[DEVICE, DEVICE]), "E_BAD_KEYS"),
         (msg(&[DEVICE, DEVICE2, DEVICE, DEVICE2, DEVICE]), "E_BAD_KEYS"),
-        (msg(&[DEVICE]).replace("\"v\":1", "\"v\":2"), "E_MSG"),
+        // 1.4.0: v2 is a current shape (the owner's `follow`, a gas key's `lanes`: tests_v140
+        // w8_13); a version it doesn't know, and a v1 message with a v2 field, are refused
+        (msg(&[DEVICE]).replace("\"v\":1", "\"v\":3"), "E_MSG"),
+        (msg(&[DEVICE]).replace("\"v\":1", "\"v\":0"), "E_MSG"),
+        (msg(&[DEVICE]).replace("\"caps\":null", "\"caps\":null,\"follow\":false"), "E_MSG"),
         (msg(&[DEVICE]).replace("\"caps\":null", "\"caps\":null,\"x\":1"), "E_MSG"),
         ("not json".to_string(), "E_MSG"),
     ] {
@@ -532,7 +536,7 @@ fn create_account_args_unchanged() {
     let mut f = factory(true);
     set("alice.near", NEAR);
     let pk: PublicKey = DEVICE.parse().unwrap();
-    f.create_account(Some(pk), None, None, None).detach();
+    f.create_account(Some(pk), None, None, None, None, None).detach();
     let cs = calls();
     let init = cs.iter().find(|c| c.1 == "init").unwrap();
     let v: serde_json::Value = serde_json::from_str(&init.2).unwrap();
@@ -543,11 +547,13 @@ fn create_account_args_unchanged() {
     assert_eq!(v["code_hash"], b58(&Base58CryptoHash::from([7u8; 32])));
     assert!(cs.iter().any(|c| c.1 == "on_create"));
     set("bob.near", NEAR);
-    assert_code("E_BAD_KEYS", || f.create_account(None, None, None, None));
+    assert_code("E_BAD_KEYS", || f.create_account(None, None, None, None, None, None));
     set("bob.near", NEAR / 10);
-    assert_code("E_MIN_FUNDING", || f.create_account(Some(DEVICE.parse().unwrap()), None, None, None));
+    assert_code("E_MIN_FUNDING", || {
+        f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None)
+    });
     set("alice.near", NEAR);
-    assert_code("E_EXISTS", || f.create_account(Some(DEVICE.parse().unwrap()), None, None, None));
+    assert_code("E_EXISTS", || f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None));
     // signed creation for a NEAR wallet's own account id is impossible (implicit ids only)
 }
 
@@ -610,13 +616,13 @@ fn allowlist_accepts_every_venue_entry_and_passes_it_to_init_unchanged() {
     );
     // create_account → init args carry the list verbatim
     set("alice.near", NEAR);
-    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None).detach();
+    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None).detach();
     let init = calls().into_iter().find(|c| c.1 == "init").unwrap();
     let v: serde_json::Value = serde_json::from_str(&init.2).unwrap();
     assert_eq!(v["dex_allowlist"], serde_json::Value::Array(all.clone()));
     // signed path too
     set("admin.near", 1);
-    f.set_code_hash([7u8; 32].into(), Some(true));
+    f.set_code_hash([7u8; 32].into(), Some(true), None);
     let s = Signer::p256("venues");
     precommit(&mut f, &s, Standard::WebAuthn);
     on_auth(&mut f, "intents.near", &s.owner_id(), &msg(&[DEVICE]), NEAR);
@@ -667,7 +673,7 @@ fn v16_11_on_auth_rechecks_signed_code() {
     let mut f = factory(true);
     precommit(&mut f, &s, Standard::WebAuthn);
     set("admin.near", 1);
-    f.set_code_hash([9u8; 32].into(), None);
+    f.set_code_hash([9u8; 32].into(), None, None);
     on_auth(&mut f, "intents.near", &s.owner_id(), &msg(&[DEVICE]), NEAR);
     assert_refund(&s.owner_id(), NEAR, "code_not_signed");
     assert!(!f.created.contains(&f.account_for(aid(&s.owner_id()))));
@@ -705,42 +711,51 @@ fn used_code() -> String {
         .expect("UseGlobalContract")
 }
 
+/// 1.3.0's 24 h code timelock (a proposal pending at the in-place deploy keeps its eta).
+const H24: u64 = 24 * 3_600 * 1_000_000_000;
+
+/// A 1.3.0 proposal pending at the in-place deploy (written as 1.3.0 wrote it).
+fn legacy_pending_code(h: Base58CryptoHash, eta: u64) {
+    write(KEY_PENDING_CODE, &PendingCode { code_hash: h, signed_code: true, eta_ns: U64(eta) });
+}
+
+/// Time-rules F1 (decided 2026-10-08): `set_code_hash` is effective at the admin's call. A 1.3.0
+/// proposal still pending at the in-place deploy settles at its own eta (lazily), and a call
+/// replaces it.
 #[test]
-fn code_hash_timelock_default_24h() {
+fn f1_code_hash_effective_at_once() {
     let mut f = factory_default_timelock();
     let (old, new) = (Base58CryptoHash::from([7u8; 32]), Base58CryptoHash::from([8u8; 32]));
-    assert_eq!(f.get_admin_state().code_timelock_ns.0, CODE_TIMELOCK_NS);
+    assert_eq!(f.get_admin_state().code_timelock_ns.0, 0);
     at("admin.near", 1, T0);
-    f.set_code_hash(new, Some(true));
+    f.set_code_hash(new, Some(true), None);
     assert!(has_event("code_hash_proposed"));
-    let eta = T0 + CODE_TIMELOCK_NS;
-    // pending: nothing changes before the eta
-    for now in [T0, eta - 1] {
-        at("relayer.near", 0, now);
-        assert_eq!(f.get_config().code_hash, old);
-        assert!(f.get_approved_code_hashes().is_empty(), "a pending hash is never approved");
-        assert!(!f.get_signed_config().signed_code);
-        let p = f.get_admin_state().pending_code.expect("pending");
-        assert_eq!((p.code_hash, p.signed_code, p.eta_ns.0), (new, true, eta));
-        assert_code("E_CODE_NOT_SIGNED", || f.check_create(signed(&Signer::p256("p"), Standard::WebAuthn)));
-    }
-    at("alice.near", NEAR, eta - 1);
-    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None).detach();
-    assert!(used_code().contains(&b58(&old)), "{}", used_code());
-    // effective at the eta, lazily (no poke)
-    at("relayer.near", 0, eta);
+    // the same block: new accounts, approval and signed creation use it
+    at("relayer.near", 0, T0);
     assert_eq!(f.get_config().code_hash, new);
     assert_eq!(f.get_approved_code_hashes(), vec![new]);
-    assert!(f.get_admin_state().pending_code.is_none());
-    assert!(f.get_signed_config().signed_code, "signed creation opens with it");
-    at("bob.near", NEAR, eta);
-    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None).detach();
+    assert!(f.get_signed_config().signed_code);
+    assert!(f.get_admin_state().pending_code.is_none(), "nothing waits");
+    at("alice.near", NEAR, T0);
+    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None).detach();
     assert!(used_code().contains(&b58(&new)), "{}", used_code());
     // the next admin call settles it into the stored pair
-    at("admin.near", 1, eta + 1);
-    f.set_code_hash([9u8; 32].into(), None);
+    at("admin.near", 1, T0 + 1);
+    f.set_code_hash([9u8; 32].into(), None, None);
     assert_eq!(f.code_hash, new);
-    assert_eq!(f.get_approved_code_hashes(), vec![new], "still the settled flagged hash until the eta");
+    // a 1.3.0 proposal pending at the deploy: in force only at its eta, replaced by a call
+    let h10 = Base58CryptoHash::from([10u8; 32]);
+    legacy_pending_code(h10, T0 + H24);
+    at("relayer.near", 0, T0 + H24 - 1);
+    assert_ne!(f.get_config().code_hash, h10);
+    assert_eq!(f.get_admin_state().pending_code.map(|p| p.code_hash), Some(h10));
+    at("relayer.near", 0, T0 + H24);
+    assert_eq!(f.get_config().code_hash, h10);
+    legacy_pending_code(h10, T0 + 2 * H24);
+    at("admin.near", 1, T0 + H24 + 1);
+    f.set_code_hash(old, Some(true), None);
+    at("relayer.near", 0, T0 + 3 * H24);
+    assert_eq!(f.get_config().code_hash, old, "the call replaced the 1.3.0 proposal");
 }
 
 #[test]
@@ -751,46 +766,43 @@ fn code_hash_cancel_and_revoke() {
     assert_code("Requires attached deposit of exactly 1 yoctoNEAR", || f.cancel_code_hash());
     at("admin.near", 1, T0);
     assert_code("E_NO_PENDING", || f.cancel_code_hash());
+    // 1.4.0: a call is in force at once, so there is nothing to cancel after it
     at("admin.near", 1, T0);
-    f.set_code_hash(h8, Some(true));
-    at("mallory.near", 1, T0);
+    f.set_code_hash(h8, Some(true), None);
+    at("admin.near", 1, T0 + 1);
+    assert_code("E_NO_PENDING", || f.cancel_code_hash());
+    // a 1.3.0 proposal still pending at the deploy can be cancelled
+    legacy_pending_code(h9, T0 + H24);
+    at("mallory.near", 1, T0 + 2);
     assert_code("E_NOT_ADMIN", || f.cancel_code_hash());
-    at("mallory.near", 1, T0);
+    at("mallory.near", 1, T0 + 2);
     assert_code("E_NOT_ADMIN", || f.revoke_signed_code());
     at("admin.near", 1, T0 + 5);
     f.cancel_code_hash();
     assert!(has_event("code_hash_cancelled"));
-    at("relayer.near", 0, T0 + CODE_TIMELOCK_NS + 1);
-    assert!(f.get_approved_code_hashes().is_empty(), "cancelled never takes effect");
-    assert_eq!(f.get_config().code_hash, Base58CryptoHash::from([7u8; 32]));
-    // effective, then revoked at once (and a pending proposal with it)
-    at("admin.near", 1, T0 + CODE_TIMELOCK_NS + 1);
-    f.set_code_hash(h8, Some(true));
-    let t1 = T0 + 2 * CODE_TIMELOCK_NS + 1;
-    at("admin.near", 1, t1);
-    f.set_code_hash(h9, Some(true)); // settles h8, proposes h9
-    at("relayer.near", 0, t1);
-    assert_eq!(f.get_approved_code_hashes(), vec![h8]);
-    at("admin.near", 1, t1 + 1);
+    at("relayer.near", 0, T0 + H24 + 1);
+    assert_eq!(f.get_approved_code_hashes(), vec![h8], "cancelled never takes effect");
+    // revoked at once (and a pending 1.3.0 proposal with it)
+    legacy_pending_code(h9, T0 + 2 * H24);
+    at("admin.near", 1, T0 + H24 + 2);
     f.revoke_signed_code();
     assert!(has_event("signed_code_revoked"));
     assert!(f.get_approved_code_hashes().is_empty(), "revoked immediately");
     assert!(f.get_admin_state().pending_code.is_none());
-    at("relayer.near", 0, t1 + 2 * CODE_TIMELOCK_NS);
+    at("relayer.near", 0, T0 + 3 * H24);
     assert!(f.get_approved_code_hashes().is_empty(), "the pending h9 went with the revoke");
     assert_eq!(f.get_config().code_hash, h8, "the config still names it; creation on it is refused (R2-08)");
     assert_code("E_CODE_REVOKED", || f.check_create(signed(&Signer::p256("p"), Standard::WebAuthn)));
-    // an effective-but-unsettled proposal is revoked too
-    at("admin.near", 1, t1 + 3);
-    f.set_code_hash(h9, Some(true));
-    at("admin.near", 1, t1 + 3 + CODE_TIMELOCK_NS);
-    f.revoke_signed_code();
-    assert_eq!(f.get_config().code_hash, h9);
-    assert!(f.get_approved_code_hashes().is_empty());
+    // a new call lifts the revoke at once (even the same hash)
+    at("admin.near", 1, T0 + 3 * H24);
+    f.set_code_hash(h8, Some(true), None);
+    assert!(f.get_admin_state().revoked_code.is_none());
+    assert_eq!(f.get_approved_code_hashes(), vec![h8]);
 }
 
+/// 1.3.0 let a fresh factory choose its timelock; 1.4.0 takes the argument and ignores it.
 #[test]
-fn new_sets_the_timelock_for_fresh_factories() {
+fn new_ignores_the_timelock_argument() {
     set("admin.near", 0);
     let mut f = Factory::new(
         aid("admin.near"),
@@ -800,12 +812,11 @@ fn new_sets_the_timelock_for_fresh_factories() {
         aid("wrap.near"),
         Some(U64(60_000_000_000)),
     );
-    assert_eq!(f.get_admin_state().code_timelock_ns.0, 60_000_000_000);
+    assert_eq!(f.get_admin_state().code_timelock_ns.0, 0);
+    assert!(!env::storage_has_key(KEY_CODE_TIMELOCK));
     at("admin.near", 1, T0);
-    f.set_code_hash([8u8; 32].into(), Some(true));
-    at("x.near", 0, T0 + 59_999_999_999);
-    assert!(f.get_approved_code_hashes().is_empty());
-    at("x.near", 0, T0 + 60_000_000_000);
+    f.set_code_hash([8u8; 32].into(), Some(true), None);
+    at("x.near", 0, T0);
     assert_eq!(f.get_approved_code_hashes().len(), 1);
 }
 
@@ -838,7 +849,7 @@ fn set_dex_allowlist_and_fee_config() {
     assert_eq!(serde_json::to_value(f.get_config().dex_allowlist).unwrap(), want);
     assert_eq!(f.min_funding().as_yoctonear(), MIN_FUNDING.as_yoctonear() + DCL_REGISTRATION.as_yoctonear());
     at("alice.near", NEAR, T0);
-    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None).detach();
+    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None).detach();
     let init = calls().into_iter().find(|c| c.1 == "init").unwrap();
     let v: serde_json::Value = serde_json::from_str(&init.2).unwrap();
     assert_eq!(v["dex_allowlist"], want, "new accounts get the new list");
@@ -852,7 +863,7 @@ fn set_dex_allowlist_and_fee_config() {
     f.set_fee_config(fee(50));
     assert!(has_event("fee_config_proposed"));
     at("bob.near", NEAR, T0);
-    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None).detach();
+    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None).detach();
     let init = calls().into_iter().find(|c| c.1 == "init").unwrap();
     let v: serde_json::Value = serde_json::from_str(&init.2).unwrap();
     assert_eq!(v["fee_config"], serde_json::json!({"fee_bps": 50, "fee_recipient": "treasury.near"}));
@@ -909,7 +920,7 @@ fn bootstrap_migrate_once() {
     // R2-13: any 1.3.0 raw key (here a code proposal, or the timelock a 649427c1 `new` wrote)
     // means this is not the 1.2.0 state: refused even without `fb`
     at("admin.near", 1, T0);
-    f.set_code_hash([9u8; 32].into(), Some(true));
+    f.set_code_hash([9u8; 32].into(), Some(true), None);
     at(FACTORY, 0, T0 + 1);
     assert_code("E_BOOTSTRAPPED", || f.migrate(h, true, full.clone()));
     env::storage_remove(KEY_PENDING_CODE);
@@ -931,79 +942,108 @@ fn bootstrap_migrate_once() {
     );
     at(FACTORY, 0, T0 + 2);
     assert_code("E_BOOTSTRAPPED", || f.migrate([10u8; 32].into(), true, full.clone()));
-    // every later code change is timelocked
+    // 1.4.0: every later code change is the admin's call, at once
     at("admin.near", 1, T0 + 3);
-    f.set_code_hash([10u8; 32].into(), Some(true));
-    at("x.near", 0, T0 + 3 + CODE_TIMELOCK_NS - 1);
-    assert_eq!(f.get_approved_code_hashes(), vec![h]);
-    at("x.near", 0, T0 + 3 + CODE_TIMELOCK_NS);
+    f.set_code_hash([10u8; 32].into(), Some(true), None);
+    at("x.near", 0, T0 + 3);
     assert_eq!(f.get_approved_code_hashes(), vec![Base58CryptoHash::from([10u8; 32])]);
 }
 
 // ------------------------------------------------------------ internal review 2
 // (docs/audit/v160-internal-review-2.md; PoCs from its patch, green after the fixes)
 
-/// R2-07 (Medium) PoC. The review's hostile list of 32 `RheaDcl` entries is now refused at
-/// once (MAX_DCL_ENTRIES = 2), so the PoC body runs with the largest list the cap allows (2
-/// hostile DCL entries); it must still not reach `init` one block later (24 h timelock).
+/// R2-07 (Medium) PoC, as 1.4.0 has it (time-rules F1, decided 2026-10-08: the admin multisig's
+/// call is in force at once). The cap still holds: a list of 32 `RheaDcl` entries is refused, and
+/// what passes (MAX_DCL_ENTRIES) reaches `init` at once, with `min_funding()` covering it. A 1.3.0
+/// allowlist proposal pending at the deploy (in the state before any 1.4.0 call, as the in-place
+/// deploy leaves it) stays visible and cancellable, and a call replaces it.
 #[test]
-fn r2_07_allowlist_change_waits_for_the_timelock() {
-    let mut f = factory_default_timelock();
+fn r2_07_allowlist_change_at_once_and_capped() {
     let hostile32: Vec<Dex> = (0..MAX_DEXES)
         .map(|i| Dex { id: aid(&format!("dcl{i}.attacker.near")), kind: DexKind::RheaDcl })
         .collect();
+    let legacy = || {
+        write(
+            KEY_PENDING_DEXES,
+            &PendingDexes { dex_allowlist: hostile32[..1].to_vec(), eta_ns: U64(T0 + H24) },
+        )
+    };
+    // a 1.3.0 proposal pending at the deploy: visible, cancellable, never in force
+    let mut f = factory_default_timelock();
+    legacy();
+    at("x.near", 0, T0);
+    assert!(f.get_admin_state().pending_dex_allowlist.is_some());
+    at("admin.near", 1, T0);
+    f.cancel_dex_allowlist();
+    at("x.near", 0, T0 + H24 + 5);
+    assert!(f.get_config().dex_allowlist.is_empty(), "cancelled never takes effect");
+    at("admin.near", 1, T0 + H24 + 5);
+    assert_code("E_NO_PENDING", || f.cancel_dex_allowlist());
+    // the cap refuses at the call, and what it lets through is in force at the call, replacing a
+    // 1.3.0 proposal pending at the deploy
+    let mut f = factory_default_timelock();
+    legacy();
     at("admin.near", 1, T0);
     assert_code("E_BAD_ALLOWLIST", || f.set_dex_allowlist(hostile32.clone()));
-    let hostile = hostile32[..MAX_DCL_ENTRIES].to_vec();
+    let two = hostile32[..MAX_DCL_ENTRIES].to_vec();
     at("admin.near", 1, T0);
-    f.set_dex_allowlist(hostile);
+    f.set_dex_allowlist(two);
     at("alice.near", 0, T0);
+    assert!(f.get_admin_state().pending_dex_allowlist.is_none());
     let funding = f.min_funding().as_yoctonear();
-    assert_eq!(funding, MIN_FUNDING.as_yoctonear(), "min funding unchanged before the eta");
+    assert_eq!(funding, MIN_FUNDING.as_yoctonear() + 2 * DCL_REGISTRATION.as_yoctonear());
     at("alice.near", funding, T0 + 1);
-    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None).detach();
+    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None).detach();
     let init = calls().into_iter().find(|c| c.1 == "init").unwrap();
     let v: serde_json::Value = serde_json::from_str(&init.2).unwrap();
-    let hostile_now =
-        v["dex_allowlist"].as_array().unwrap().iter().filter(|d| d["kind"] == "RheaDcl").count();
-    assert_eq!(hostile_now, 0, "{hostile_now} hostile DCL entries (0.5 N each) reached init one block later");
-    // visible while pending, cancellable
-    at("x.near", 0, T0 + 2);
-    assert!(f.get_admin_state().pending_dex_allowlist.is_some());
-    at("admin.near", 1, T0 + 2);
-    f.cancel_dex_allowlist();
-    at("x.near", 0, T0 + CODE_TIMELOCK_NS + 5);
-    assert!(f.get_config().dex_allowlist.is_empty(), "cancelled never takes effect");
-    at("admin.near", 1, T0 + CODE_TIMELOCK_NS + 5);
-    assert_code("E_NO_PENDING", || f.cancel_dex_allowlist());
+    assert_eq!(v["dex_allowlist"].as_array().unwrap().len(), 2, "in force at once");
+    at("x.near", 0, T0 + 2 * H24);
+    assert_eq!(f.get_config().dex_allowlist.len(), 2, "the call replaced the 1.3.0 proposal");
 }
 
-/// R2-07: the fee config waits for the timelock too, and is effective lazily at the eta.
+/// R2-07 / time-rules F1: the fee config is in force at the admin's call too (the fee cap still
+/// refuses at the call); a 1.3.0 proposal pending at the deploy is cancellable, and a call replaces it.
 #[test]
-fn r2_07_fee_change_waits_for_the_timelock() {
+fn r2_07_fee_change_at_once() {
+    let legacy = || {
+        write(
+            KEY_PENDING_FEE,
+            &PendingFee {
+                fee_config: FeeConfig { fee_bps: 1, fee_recipient: aid("x.near") },
+                eta_ns: U64(T0 + H24),
+            },
+        )
+    };
+    // a 1.3.0 proposal pending at the deploy: visible, cancellable, never in force
     let mut f = factory_default_timelock();
-    let fee = FeeConfig { fee_bps: 100, fee_recipient: aid("attacker.near") };
-    at("admin.near", 1, T0);
-    f.set_fee_config(fee);
-    let eta = T0 + CODE_TIMELOCK_NS;
-    at("x.near", 0, eta - 1);
-    assert_eq!(f.get_config().fee_config.fee_recipient, aid("fees.near"));
-    assert_eq!(f.get_admin_state().pending_fee_config.unwrap().eta_ns.0, eta);
-    at("alice.near", NEAR, eta - 1);
-    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None).detach();
-    let init = calls().into_iter().find(|c| c.1 == "init").unwrap();
-    assert!(init.2.contains("\"fees.near\""), "old fee before the eta");
-    at("x.near", 0, eta);
-    assert_eq!(f.get_config().fee_config.fee_recipient, aid("attacker.near"));
-    assert!(f.get_admin_state().pending_fee_config.is_none());
-    // cancel before the eta
-    at("admin.near", 1, eta);
-    f.set_fee_config(FeeConfig { fee_bps: 1, fee_recipient: aid("x.near") });
-    at("admin.near", 1, eta + 1);
+    legacy();
+    at("x.near", 0, T0);
+    assert!(f.get_admin_state().pending_fee_config.is_some());
+    at("admin.near", 1, T0 + 1);
     f.cancel_fee_config();
     assert!(has_event("fee_config_cancelled"));
-    at("x.near", 0, eta + 2 * CODE_TIMELOCK_NS);
-    assert_eq!(f.get_config().fee_config.fee_recipient, aid("attacker.near"));
+    at("x.near", 0, T0 + 2 * H24);
+    assert_eq!(f.get_config().fee_config.fee_recipient, aid("fees.near"), "cancelled never takes effect");
+    // in force at the call, replacing a 1.3.0 proposal pending at the deploy
+    let mut f = factory_default_timelock();
+    legacy();
+    at("admin.near", 1, T0);
+    assert_code("E_FEE", || f.set_fee_config(FeeConfig { fee_bps: 101, fee_recipient: aid("x.near") }));
+    at("admin.near", 1, T0);
+    f.set_fee_config(FeeConfig { fee_bps: 100, fee_recipient: aid("treasury.near") });
+    at("x.near", 0, T0);
+    assert_eq!(f.get_config().fee_config.fee_recipient, aid("treasury.near"));
+    assert!(f.get_admin_state().pending_fee_config.is_none());
+    at("alice.near", NEAR, T0);
+    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None).detach();
+    let init = calls().into_iter().find(|c| c.1 == "init").unwrap();
+    assert!(init.2.contains("\"treasury.near\""), "the new fee at once");
+    at("x.near", 0, T0 + 2 * H24);
+    assert_eq!(
+        f.get_config().fee_config.fee_recipient,
+        aid("treasury.near"),
+        "the call replaced the 1.3.0 proposal"
+    );
 }
 
 /// R2-07: strict entries (and the bootstrap uses the same check).
@@ -1052,13 +1092,13 @@ fn r2_08_revoked_code_is_not_used_for_new_accounts() {
     let mut f = factory_default_timelock();
     let bad = Base58CryptoHash::from([8u8; 32]);
     at("admin.near", 1, T0);
-    f.set_code_hash(bad, Some(true));
-    let t = T0 + CODE_TIMELOCK_NS;
+    f.set_code_hash(bad, Some(true), None);
+    let t = T0 + 1;
     at("admin.near", 1, t);
     f.revoke_signed_code();
     at("alice.near", NEAR, t + 1);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        f.create_account(Some(DEVICE.parse().unwrap()), None, None, None).detach()
+        f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None).detach()
     }));
     assert!(
         r.is_err() || !used_code().contains(&b58(&bad)),
@@ -1067,28 +1107,30 @@ fn r2_08_revoked_code_is_not_used_for_new_accounts() {
     );
     // the refusal is E_CODE_REVOKED, and a new effective proposal (even the same hash) lifts it
     at("alice.near", NEAR, t + 1);
-    assert_code("E_CODE_REVOKED", || f.create_account(Some(DEVICE.parse().unwrap()), None, None, None));
+    assert_code("E_CODE_REVOKED", || {
+        f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None)
+    });
     assert_eq!(f.get_admin_state().revoked_code, Some(bad));
     at("admin.near", 1, t + 2);
-    f.set_code_hash([9u8; 32].into(), None);
-    at("alice.near", NEAR, t + 2 + CODE_TIMELOCK_NS);
+    f.set_code_hash([9u8; 32].into(), None, None);
+    at("alice.near", NEAR, t + 2);
     assert!(f.get_admin_state().revoked_code.is_none());
-    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None).detach();
+    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None).detach();
     assert!(used_code().contains(&b58(&Base58CryptoHash::from([9u8; 32]))));
 }
 
-/// R2-08: pause is instant on both doors (on_auth refunds), resume waits for the timelock.
+/// R2-08: pause is instant on both doors (on_auth refunds); 1.4.0 (time-rules F1): so is the resume.
 #[test]
-fn r2_08_pause_instant_resume_timelocked() {
+fn r2_08_pause_and_resume_at_once() {
     let mut f = factory_default_timelock();
     at("mallory.near", 1, T0);
     assert_code("E_NOT_ADMIN", || f.pause_creation());
     at("admin.near", 1, T0);
     assert_code("E_NOT_PAUSED", || f.resume_creation());
-    // a signed creation precommitted before the pause (flag the code first, 24 h)
+    // a signed creation precommitted before the pause
     at("admin.near", 1, T0);
-    f.set_code_hash([7u8; 32].into(), Some(true));
-    let t = T0 + CODE_TIMELOCK_NS;
+    f.set_code_hash([7u8; 32].into(), Some(true), None);
+    let t = T0 + 1;
     let s = Signer::p256("pause");
     let mp = s.sign_intents(
         Standard::WebAuthn,
@@ -1105,32 +1147,30 @@ fn r2_08_pause_instant_resume_timelocked() {
     assert!(has_event("creation_paused"));
     assert!(f.get_admin_state().creation_paused);
     at("alice.near", NEAR, t + 1);
-    assert_code("E_PAUSED", || f.create_account(Some(DEVICE.parse().unwrap()), None, None, None));
+    assert_code("E_PAUSED", || f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None));
     at("relayer.near", 0, t + 1);
     assert_code("E_PAUSED", || f.check_create(mp.clone()));
     testing_env!(ctx("intents.near", NEAR, t + 2).build());
     f.on_auth(aid(&s.owner_id()), msg(&[DEVICE]));
     assert_refund(&s.owner_id(), NEAR, "paused");
-    // resume: timelocked
+    // resume: at once
     at("admin.near", 1, t + 3);
     f.resume_creation();
-    let eta = t + 3 + CODE_TIMELOCK_NS;
-    at("x.near", 0, eta - 1);
-    assert!(f.get_admin_state().creation_paused);
-    assert_eq!(f.get_admin_state().resume_eta_ns.unwrap().0, eta);
-    at("alice.near", NEAR, eta - 1);
-    assert_code("E_PAUSED", || f.create_account(Some(DEVICE.parse().unwrap()), None, None, None));
-    // pausing again cancels the pending resume
-    at("admin.near", 1, eta - 1);
-    f.pause_creation();
-    at("alice.near", NEAR, eta + 1);
-    assert_code("E_PAUSED", || f.create_account(Some(DEVICE.parse().unwrap()), None, None, None));
-    at("admin.near", 1, eta + 1);
-    f.resume_creation();
-    at("alice.near", NEAR, eta + 1 + CODE_TIMELOCK_NS);
+    at("alice.near", NEAR, t + 3);
     assert!(!f.get_admin_state().creation_paused);
-    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None).detach();
+    assert!(f.get_admin_state().resume_eta_ns.is_none());
+    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None).detach();
     assert!(calls().iter().any(|c| c.1 == "init"));
+    // a 1.3.0 resume pending at the deploy keeps its eta, and a pause cancels it
+    at("admin.near", 1, t + 4);
+    f.pause_creation();
+    write(KEY_PAUSED, &Some(t + 4 + H24));
+    at("bob.near", NEAR, t + 5);
+    assert_code("E_PAUSED", || f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None));
+    at("admin.near", 1, t + 5);
+    f.pause_creation();
+    at("bob.near", NEAR, t + 5 + 2 * H24);
+    assert_code("E_PAUSED", || f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None));
 }
 
 /// R2-11: both doors pass the installed code hash (the effective one) to `init`.
@@ -1138,10 +1178,10 @@ fn r2_08_pause_instant_resume_timelocked() {
 fn r2_11_init_args_carry_the_installed_code_hash() {
     let mut f = factory_default_timelock();
     at("admin.near", 1, T0);
-    f.set_code_hash([8u8; 32].into(), Some(true));
-    let t = T0 + CODE_TIMELOCK_NS;
+    f.set_code_hash([8u8; 32].into(), Some(true), None);
+    let t = T0 + 1;
     at("alice.near", NEAR, t);
-    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None).detach();
+    f.create_account(Some(DEVICE.parse().unwrap()), None, None, None, None, None).detach();
     let init = calls().into_iter().find(|c| c.1 == "init").unwrap();
     let v: serde_json::Value = serde_json::from_str(&init.2).unwrap();
     let h8 = b58(&Base58CryptoHash::from([8u8; 32]));
@@ -1167,14 +1207,13 @@ fn r2_11_init_args_carry_the_installed_code_hash() {
     assert!(v["owner_auth"].is_object());
 }
 
-/// F4 (external audit; was the PoC `ext_audit_set_verifier_waits_for_the_timelock`):
-/// `set_verifier` only proposes. Until the eta the old verifier stays in force everywhere: owed
-/// refunds (the permissionless `retry_refund`) still go to it, and `on_auth` still accepts only
-/// it. At the eta the proposal is effective (lazily) and the next admin call records it
-/// (`verifier_set`). `cancel_verifier` drops a proposal; a verifier the allowlist lists is refused.
+/// F4 (external audit), as 1.4.0 has it (time-rules F1, decided 2026-10-08: the admin multisig's
+/// call is in force at once; the timelock F4 added is gone with the others): `set_verifier` is in
+/// force at once everywhere: owed refunds (the permissionless `retry_refund`) go to the new one and
+/// only it may call `on_auth`. A verifier the allowlist lists is still refused, a 1.3.0 proposal
+/// pending at the deploy is still cancellable, and the next admin call records an effective one.
 #[test]
-fn ext_audit_set_verifier_waits_for_the_timelock() {
-    const H24: u64 = 24 * 3_600 * 1_000_000_000;
+fn ext_audit_set_verifier_at_once() {
     let owner = aid(&Signer::p256("p").owner_id());
     let mut f = Factory::new(
         aid("admin.near"),
@@ -1182,46 +1221,35 @@ fn ext_audit_set_verifier_waits_for_the_timelock() {
         FeeConfig { fee_bps: 75, fee_recipient: aid("fees.near") },
         vec![Dex { id: aid("v2.ref-finance.near"), kind: DexKind::RheaClassic }],
         aid("wrap.near"),
-        None, // the mainnet 24 h timelock
+        None,
     );
     set_results(FACTORY, vec![]);
     f.on_refund(owner.clone(), U128(0), U128(3 * NEAR), Err(PromiseError::Failed));
     set("admin.near", 1);
-    f.set_verifier(aid("evil.near"));
+    assert_code("E_BAD_ALLOWLIST", || f.set_verifier(aid("v2.ref-finance.near")));
+    set("admin.near", 1);
+    f.set_verifier(aid("intents2.near"));
     assert!(has_event("verifier_proposed"));
-    let p = f.get_admin_state().pending_verifier.unwrap();
-    assert_eq!((p.verifier, p.eta_ns.0), (aid("evil.near"), T0 + H24));
-    // same block: the refund still goes to intents.near, and only intents.near may call on_auth
+    assert!(f.get_admin_state().pending_verifier.is_none());
+    assert_eq!(f.get_signed_config().verifier, aid("intents2.near"));
     set("anyone.near", 0);
     f.retry_refund(owner.clone());
     let to = calls().into_iter().find(|c| c.1 == "ft_transfer_call").unwrap();
     let t: serde_json::Value = serde_json::from_str(&to.2).unwrap();
-    assert_eq!(t["receiver_id"], "intents.near");
-    assert_eq!(f.get_signed_config().verifier, aid(DEFAULT_VERIFIER));
-    testing_env!(ctx("evil.near", NEAR, T0 + H24 - 1).build());
+    assert_eq!(t["receiver_id"], "intents2.near");
+    testing_env!(ctx("intents.near", NEAR, T0).build());
     assert_code("E_NOT_VERIFIER", || f.on_auth(owner.clone(), msg(&[DEVICE])));
-    // cancel drops it; nothing to cancel twice
+    // recorded by the next admin call
     at("admin.near", 1, T0 + 1);
-    f.cancel_verifier();
-    assert!(f.get_admin_state().pending_verifier.is_none());
-    at("admin.near", 1, T0 + 2);
-    assert_code("E_NO_PENDING", || f.cancel_verifier());
-    // a verifier the allowlist lists is refused
-    at("admin.near", 1, T0 + 3);
-    assert_code("E_BAD_ALLOWLIST", || f.set_verifier(aid("v2.ref-finance.near")));
-    // a new proposal: effective at its eta (lazily), recorded by the next admin call
-    at("admin.near", 1, T0 + 4);
-    f.set_verifier(aid("intents2.near"));
-    at("anyone.near", 0, T0 + 4 + H24 - 1);
-    assert_eq!(f.get_signed_config().verifier, aid(DEFAULT_VERIFIER));
-    at("anyone.near", 0, T0 + 4 + H24);
-    assert_eq!(f.get_signed_config().verifier, aid("intents2.near"));
-    assert!(f.get_admin_state().pending_verifier.is_none());
-    at("admin.near", 1, T0 + 4 + H24);
-    f.pause_creation();
-    assert!(!has_event("verifier_set"), "pause doesn't settle");
-    at("admin.near", 1, T0 + 5 + H24);
     f.set_fee_config(FeeConfig { fee_bps: 75, fee_recipient: aid("fees.near") });
     assert!(has_event("verifier_set"));
+    // a 1.3.0 proposal pending at the deploy: cancellable; nothing to cancel twice
+    write(KEY_PENDING_VERIFIER, &PendingVerifier { verifier: aid("evil.near"), eta_ns: U64(T0 + H24) });
+    at("admin.near", 1, T0 + 2);
+    f.cancel_verifier();
+    assert!(f.get_admin_state().pending_verifier.is_none());
+    at("admin.near", 1, T0 + 3);
+    assert_code("E_NO_PENDING", || f.cancel_verifier());
+    at("anyone.near", 0, T0 + 2 * H24);
     assert_eq!(f.get_signed_config().verifier, aid("intents2.near"));
 }

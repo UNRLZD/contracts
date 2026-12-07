@@ -462,6 +462,28 @@ async fn wnear(sx: &Sx) -> Result<u128> {
     sx.env.ft_balance(sx.env.wrap.id(), &sx.u.account).await
 }
 
+/// The account's (wNEAR, native NEAR), the pair a refund is checked on, read once the gas refunds
+/// of its earlier txs landed (the account's own keys sign: it buys each tx's prepaid gas up front,
+/// up to 0.3 N, and gets the unused part back a few blocks later).
+async fn funds(sx: &Sx) -> Result<(u128, u128)> {
+    sx.env.worker.fast_forward(5).await?;
+    Ok((wnear(sx).await?, sx.env.near_balance(&sx.u.account).await?))
+}
+
+/// v1.7 (C70-35 W-01 U1, end state 5 "no wNEAR is left behind on a failed buy"): a refused buy's
+/// wrapped input is unwrapped in the settle, so the account holds the NEAR it had (to the gas the
+/// account itself pays) and no more wNEAR than before. 1.6.0 left it as wNEAR.
+async fn refunded_native(sx: &Sx, before: (u128, u128), what: &str) -> Result<()> {
+    let (w, n) = funds(sx).await?;
+    assert_eq!(w, before.0, "{what}: no wNEAR left");
+    assert!(
+        n + NEAR / 100 >= before.1 && n <= before.1 + NEAR / 100,
+        "{what}: the NEAR came back: {n} vs {}",
+        before.1
+    );
+    Ok(())
+}
+
 async fn phase(sx: &Sx) -> Result<String> {
     Ok(state(sx.token.id(), &sx.env.worker).await?["phase"].as_str().unwrap_or("").to_string())
 }
@@ -582,6 +604,42 @@ async fn basic_curve_and_amm(t: &str) -> Result<()> {
     Ok(())
 }
 
+/// C70-40: a Shards buy (pro rata on the wNEAR used, `on_swap_settled`) and sell (`f` of what arrived, in
+/// `on_shards_settled`, paid from that output and counted as spend, as ours) pay the builder.
+#[tokio::test]
+async fn c70_40_shards_buy_and_sell_pay_the_builder() -> Result<()> {
+    let sx = setup("v0_1_0", 50 * NEAR).await?;
+    let p = sub(&sx.env.root, "partner", NEAR).await?;
+    ok(sx
+        .u
+        .owner
+        .call(&sx.u.account, "owner_approve_builder")
+        .args_json(json!({"builder": p.id(), "max_fee": 1_000}))
+        .deposit(NearToken::from_yoctonear(1))
+        .gas(Gas::from_tgas(30))
+        .transact()
+        .await?)?;
+    let b = json!({"b": p.id(), "f": 1_000});
+    let amount = 2 * NEAR;
+    let q = quote(&sx.env.worker, sx.token.id(), "buy", amount).await?;
+    let out = u(&q["amount_out"]);
+    let p0 = sx.env.near_balance(p.id()).await?;
+    let r =
+        okr(sx.env.exec_b(&sx.u, buy_ops(sx.token.id(), amount, out, true), "b1", BIG.0, b.clone()).await?)?;
+    let (used, fee_paid) = settled(&r);
+    assert_eq!(sx.env.near_balance(p.id()).await? - p0, fee_paid, "1%, as ours: {used}");
+    settle_gas_row("Shards buy (on_swap_settled)", &r, "settled", 11.0, 2);
+    let q = quote(&sx.env.worker, sx.token.id(), "sell", out / 2).await?;
+    let got = u(&q["amount_out"]);
+    let p1 = sx.env.near_balance(p.id()).await?;
+    let r = okr(sx.env.exec_b(&sx.u, sell_ops(sx.token.id(), out / 2, got), "s1", BIG.0, b).await?)?;
+    let (_, fee_paid) = settled(&r);
+    assert_eq!(fee_paid, fee(got));
+    assert_eq!(sx.env.near_balance(p.id()).await? - p1, fee_paid, "1% of the credit, as ours");
+    settle_gas_row("Shards sell (on_shards_settled)", &r, "settled", 11.0, 2);
+    Ok(())
+}
+
 #[tokio::test]
 async fn shards_v010_curve_and_amm_buy_sell() -> Result<()> {
     basic_curve_and_amm("v0_1_0").await
@@ -607,7 +665,7 @@ async fn shards_ezds_slippage_graduation_mid_trade_and_amm() -> Result<()> {
 
     // buy slippage: min_out above what the token gives -> full wNEAR refund, no fee, no tokens
     let q = quote(&sx.env.worker, sx.token.id(), "buy", NEAR).await?;
-    let (t0, w0, f0) = (tok_bal(&sx).await?, wnear(&sx).await?, sx.env.near_balance(sx.env.fees.id()).await?);
+    let (t0, b0, f0) = (tok_bal(&sx).await?, funds(&sx).await?, sx.env.near_balance(sx.env.fees.id()).await?);
     let r = okr(sx
         .env
         .exec(
@@ -620,7 +678,7 @@ async fn shards_ezds_slippage_graduation_mid_trade_and_amm() -> Result<()> {
         .await?)?;
     assert_eq!(settled(&r), (0, 0));
     assert_eq!(tok_bal(&sx).await?, t0);
-    assert_eq!(wnear(&sx).await?, w0 + NEAR, "wrapped input stays on the account as wNEAR");
+    refunded_native(&sx, b0, "buy slippage").await?;
     assert_eq!(sx.env.near_balance(sx.env.fees.id()).await?, f0);
 
     // sell slippage: the token panics -> the sell receipt fails, tokens kept, no fee, no credit
@@ -646,7 +704,7 @@ async fn shards_ezds_slippage_graduation_mid_trade_and_amm() -> Result<()> {
     let q = quote(&sx.env.worker, sx.token.id(), "buy", amount).await?;
     let refund = u(&q["refund"]);
     assert!(refund > 0, "quote says the buy is clamped: {q}");
-    let (w0, f0) = (wnear(&sx).await?, sx.env.near_balance(sx.env.fees.id()).await?);
+    let (b0, f0) = (funds(&sx).await?, sx.env.near_balance(sx.env.fees.id()).await?);
     let r = okr(sx
         .env
         .exec(
@@ -661,7 +719,9 @@ async fn shards_ezds_slippage_graduation_mid_trade_and_amm() -> Result<()> {
     assert_eq!(used, amount - refund, "used = the part that filled the curve");
     assert_eq!(fee_paid, mul_div(fee(amount), used, amount), "fee pro-rata on the used part only");
     assert_eq!(sx.env.near_balance(sx.env.fees.id()).await? - f0, fee_paid);
-    assert_eq!(wnear(&sx).await?, w0 + refund, "the clamped remainder comes back as wNEAR");
+    // v1.7 (C70-35 U1): the clamped remainder is unwrapped in the settle: no wNEAR left, the
+    // account down by exactly what filled and its fee (to the gas)
+    refunded_native(&sx, (b0.0, b0.1 - used - fee_paid), "clamped remainder").await?;
     assert_eq!(phase(&sx).await?, "ready_to_graduate");
 
     // latched: a buy is refunded, a sell reverts
@@ -784,13 +844,13 @@ async fn shards_hostile_venues_refused() -> Result<()> {
 #[tokio::test]
 async fn shards_unregistered_buy_and_withdraw_quote_recovery() -> Result<()> {
     let sx = setup("v0_2_0_EzdS", 20 * NEAR).await?;
-    let (w0, f0) = (wnear(&sx).await?, sx.env.near_balance(sx.env.fees.id()).await?);
+    let (b0, f0) = (funds(&sx).await?, sx.env.near_balance(sx.env.fees.id()).await?);
     let r = okr(sx
         .env
         .exec(&sx.u.device, &sx.u.account, buy_ops(sx.token.id(), NEAR, 1, false), "unreg", BIG.0)
         .await?)?;
     assert_eq!(settled(&r), (0, 0));
-    assert_eq!(wnear(&sx).await?, w0 + NEAR, "refunded as wNEAR");
+    refunded_native(&sx, b0, "unregistered buy").await?;
     assert_eq!(tok_bal(&sx).await?, 0);
     assert_eq!(sx.env.near_balance(sx.env.fees.id()).await?, f0);
     // the same client msg shape then works once registered (the refused id stayed unused)
@@ -853,7 +913,7 @@ async fn fire(
 ) -> Result<near_workspaces::result::ExecutionFinalResult> {
     Ok(auto
         .call(&sx.u.account, "execute_order")
-        .args_json(json!({"order_id": id.to_string(), "ops": ops}))
+        .args_json(json!({"order_id": id.to_string(), "ops": ops, "revision": "0"}))
         .gas(Gas::from_tgas(300))
         .transact()
         .await?)
@@ -887,19 +947,19 @@ async fn shards_relayer_orders_buy_refire_and_sell() -> Result<()> {
     let out = u(&q["amount_out"]);
     let id = place(&sx, &wrap, &tok, NEAR, out / 2).await?;
     // stored terms enforced
-    fails_with(&fire(&auto, &sx, id, buy_ops(&tok, NEAR, out / 2 - 1, false)).await?, "E_ORDER_MIN_OUT");
-    fails_with(&fire(&auto, &sx, id, buy_ops(&tok, NEAR - 1, out, false)).await?, "E_ORDER_MISMATCH");
+    fails_with(&fire(&auto, &sx, id, buy_ops(&tok, NEAR, out / 2 - 1, true)).await?, "E_ORDER_MIN_OUT");
+    fails_with(&fire(&auto, &sx, id, buy_ops(&tok, NEAR - 1, out, true)).await?, "E_ORDER_MISMATCH");
     // refused by the token (min_out above the market): wNEAR back, order reopens
-    let w0 = wnear(&sx).await?;
-    let r = okr(fire(&auto, &sx, id, buy_ops(&tok, NEAR, out * 2, false)).await?)?;
+    let b0 = funds(&sx).await?;
+    let r = okr(fire(&auto, &sx, id, buy_ops(&tok, NEAR, out * 2, true)).await?)?;
     assert_eq!(settled(&r), (0, 0));
     assert!(r.logs().iter().any(|l| l.contains("order_reopened")), "{:?}", r.logs());
     assert_eq!(order_of(&sx, id).await?["pending"], json!(false));
-    assert_eq!(wnear(&sx).await?, w0 + NEAR);
+    refunded_native(&sx, b0, "refused order fire").await?;
     // refire, same order_id "order:N" at the token: fills
     let t0 = tok_bal(&sx).await?;
     let q = quote(&sx.env.worker, &tok, "buy", NEAR).await?;
-    let r = okr(fire(&auto, &sx, id, buy_ops(&tok, NEAR, u(&q["amount_out"]), false)).await?)?;
+    let r = okr(fire(&auto, &sx, id, buy_ops(&tok, NEAR, u(&q["amount_out"]), true)).await?)?;
     assert_eq!(settled(&r), (NEAR, fee(NEAR)));
     assert!(r.logs().iter().any(|l| l.contains("order_filled")));
     assert_eq!(trade(&r).unwrap()["order_id"], json!(format!("order:{id}")));
@@ -952,14 +1012,188 @@ async fn shards_client_order_id_reuse_after_expiry_refunds() -> Result<()> {
     while sx.env.now_ns().await? <= now + 6_000_000_000 {
         sx.env.worker.fast_forward(10).await?;
     }
-    let (t0, w0, f0) = (tok_bal(&sx).await?, wnear(&sx).await?, sx.env.near_balance(sx.env.fees.id()).await?);
+    let (t0, b0, f0) = (tok_bal(&sx).await?, funds(&sx).await?, sx.env.near_balance(sx.env.fees.id()).await?);
     let r = okr(sx
         .env
         .exec(&sx.u.device, &sx.u.account, buy_ops(sx.token.id(), NEAR, 1, false), "same", BIG.0)
         .await?)?;
     assert_eq!(settled(&r), (0, 0), "token dedupes its order_id: refunded, no fee");
     assert_eq!(tok_bal(&sx).await?, t0);
-    assert_eq!(wnear(&sx).await?, w0 + NEAR);
+    refunded_native(&sx, b0, "deduped order id").await?;
     assert_eq!(sx.env.near_balance(sx.env.fees.id()).await?, f0);
     Ok(())
+}
+
+/// Card queue-contract, the gas-fit pass (the 30% rule at the ceiling): a Shards buy's `on_swap_settled` and a
+/// sell's `on_shards_settled`, each with a builder fee, by the device and by the relayer, at 1,024 stored orders
+/// (copies of a Shards order with a builder and a 256 B trigger (the default max_trigger_meta)) and 256 seen ids of 64 B. A
+/// `GASFIT` row per callback (tests/src/lib.rs `ceiling::row`), its budget GAS_CALLBACK + GAS_BUILDER; each is held
+/// to the gas it was given.
+#[tokio::test]
+async fn gas_fit_shards_at_the_ceiling() -> Result<()> {
+    use integration_tests::ceiling;
+    let sx = setup("v0_2_0_EzdS", 150 * NEAR).await?;
+    let (w, acc) = (sx.env.worker.clone(), sx.u.account.clone());
+    let p = sub(&sx.env.root, "partner", NEAR).await?;
+    ok(sx
+        .u
+        .owner
+        .call(&acc, "owner_approve_builder")
+        .args_json(json!({"builder": p.id(), "max_fee": 1_000}))
+        .deposit(NearToken::from_yoctonear(1))
+        .gas(Gas::from_tgas(30))
+        .transact()
+        .await?)?;
+    let b = json!({"b": p.id(), "f": 1_000});
+    let (wrap, tok) = (sx.env.wrap.id().clone(), sx.token.id().clone());
+    let far = sx.env.now_ns().await? + 3_600_000_000_000;
+    let order = |token_in: &AccountId, token_out: &AccountId, amount: u128, min_out: u128| {
+        json!({"token_in": token_in, "token_out": token_out, "amount_in": amount.to_string(),
+            "min_out": min_out.to_string(), "trigger_meta": "x".repeat(256), "expires_at_ns": far.to_string(),
+            "dexes": [tok], "builder": b})
+    };
+    let place = |args: Value| {
+        let (dev, acc) = (sx.u.device.clone(), acc.clone());
+        async move {
+            let r = okr(dev
+                .call(&acc, "place_order")
+                .args_json(args)
+                .gas(Gas::from_tgas(30))
+                .transact()
+                .await?)?;
+            anyhow::Ok(r.json::<String>()?.parse::<u64>()?)
+        }
+    };
+    // a seen id and a balance to sell
+    let seed = check_buy(&sx, "seed", 5 * NEAR, true).await?;
+    let tpl = place(order(&wrap, &tok, NEAR, 1)).await?;
+    let buy_id = place(order(&wrap, &tok, NEAR, 1)).await?;
+    let sell_amt = seed / 4;
+    let q = u(&quote(&w, &tok, "sell", sell_amt).await?["amount_out"]);
+    let sell_id = place(order(&tok, &wrap, sell_amt, q / 2)).await?;
+    let auto = automation(&sx).await?;
+    let at_ceiling = || async {
+        ceiling::orders_full(&w, &acc, tpl, far).await?;
+        ceiling::seen_full(&w, &acc).await
+    };
+    let state = "1,024 orders + 256 seen + 1 approval";
+    let budget = ceiling::gas_callback() as f64 + 1.0;
+    let mut holds = vec![];
+    let mut measure = |what: &str, calls: &[ceiling::Call], method: &str| {
+        let c = calls
+            .iter()
+            .find(|c| c.method == method)
+            .unwrap_or_else(|| panic!("{what}: no {method} in {calls:?}"));
+        let m = c.at_2mb(c.settle_transfers());
+        let site = format!("{method} ({what}), given {:.2}", c.prepaid);
+        holds.push((site.clone(), ceiling::row(&site, state, m, budget)));
+        assert!(m.1 <= c.prepaid, "{site}: {:.2} TGas used at 2 MB", m.1);
+    };
+    let calls = |r: near_workspaces::result::ExecutionFinalResult, signer: AccountId| {
+        let (w, acc) = (w.clone(), acc.clone());
+        async move {
+            assert!(r.receipt_failures().iter().all(|f| f.executor_id != acc), "{:?}", r.receipt_failures());
+            ceiling::calls_on(&w, &r, &signer, &acc).await
+        }
+    };
+
+    at_ceiling().await?;
+    let out = u(&quote(&w, &tok, "buy", NEAR).await?["amount_out"]);
+    let r = okr(sx
+        .env
+        .exec_b(&sx.u, buy_ops(&tok, NEAR, out, false), &"b".repeat(64), BIG.0, b.clone())
+        .await?)?;
+    measure("Shards device buy, builder fee", &calls(r, acc.clone()).await?, "on_swap_settled");
+    at_ceiling().await?;
+    let q = u(&quote(&w, &tok, "sell", sell_amt).await?["amount_out"]);
+    let r =
+        okr(sx.env.exec_b(&sx.u, sell_ops(&tok, sell_amt, q), &"s".repeat(64), BIG.0, b.clone()).await?)?;
+    measure("Shards device sell, fee + builder fee", &calls(r, acc.clone()).await?, "on_shards_settled");
+    at_ceiling().await?;
+    let r = okr(fire(&auto, &sx, buy_id, buy_ops(&tok, NEAR, 1, true)).await?)?;
+    assert!(r.logs().iter().any(|l| l.contains("order_filled")), "{:?}", r.logs());
+    measure("Shards relayer buy fill, builder fee", &calls(r, acc.clone()).await?, "on_swap_settled");
+    at_ceiling().await?;
+    let q = u(&quote(&w, &tok, "sell", sell_amt).await?["amount_out"]);
+    let r = okr(fire(&auto, &sx, sell_id, sell_ops(&tok, sell_amt, q)).await?)?;
+    assert!(r.logs().iter().any(|l| l.contains("order_filled")), "{:?}", r.logs());
+    measure(
+        "Shards relayer sell fill, fee + builder fee",
+        &calls(r, acc.clone()).await?,
+        "on_shards_settled",
+    );
+    println!("GASFIT-HOLDS {holds:?}");
+    Ok(())
+}
+
+/// W25 (card queue-contract, layout §11.1 "the landing term per external-call sequence", CTO 26 Nov 17:53Z): a Shards
+/// sell, token.sell_exact_in → on_shards_sold → token.withdraw_quote → on_shards_settled, at `g` TGas. The own source
+/// sends SHARDS_SELL_GAS 50 (packages/trade/src/shards.ts:46, :440); ops.ts:749-765 maps any route's sell_exact_in gas
+/// (a router's too), clamped at SHARDS_SELL_GAS_MAX 100 (ops.ts:868, :895): the sequence's largest attach is at 100.
+/// The contract's run: g + (GAS_SHARDS_SOLD_CB 187 - GAS_CALLBACK 22) (lib.rs:99, :1397) + 5 + the callback 22 + 5
+/// (lib.rs:1749) = g + 197, need g + 225 (275 at 50, 325 at 100). The client's budget is that run (queue-contract item
+/// 5: the op's ShardsSoldExtra 165, packages/facts limits.ts:46, plus the swap's callback GAS_CALLBACK 22 + its action
+/// once, ops.ts mapSwap; packages/trade shards.test.ts transcribes lib.rs): g + 197; attach g + 235 with executeMargin
+/// 38 (fee-hop.ts:40): 285 / 335, the need + 10 as every device execute (280 / 330 before, the action left out).
+async fn w25_shards_sell(g: u64, want: (u64, u64)) -> Result<()> {
+    let sx = setup("v0_2_0_EzdS", 50 * NEAR).await?;
+    let got = check_buy(&sx, "b1", 2 * NEAR, true).await?;
+    let amount = got / 2;
+    let out = u(&quote(&sx.env.worker, sx.token.id(), "sell", amount).await?["amount_out"]);
+    let ops = json!([{"ShardsSell": {"token": sx.token.id(), "amount": amount.to_string(), "min_out": out.to_string(),
+        "gas": (g * TGAS).to_string()}}]);
+    let (act, cb, oh) =
+        (ceiling::entry_tgas("GAS_PER_ACTION"), ceiling::gas_callback(), ceiling::gas_overhead());
+    let sold_cb = 5 + 150 + cb + 2 * act;
+    let need = g + (sold_cb - cb) + act + cb + act + oh;
+    let attach = g + act + 165 + act + cb + oh + 10;
+    assert_eq!((need, attach), want, "need / attach at GAS_OVERHEAD 26");
+    let exp = sx.env.now_ns().await? + 60_000_000_000;
+    let before = (tok_bal(&sx).await?, sx.env.near_balance(sx.env.fees.id()).await?, credit(&sx).await?);
+    // B2 (C70-42, CTO 26 Nov): at the worst state, 256 seen ids (the refused execute below records none; the landed
+    // one takes the expired slot)
+    ceiling::seen_full(&sx.env.worker, &sx.u.account).await?;
+    let r =
+        sx.env.exec_tgas(&sx.u.device, &sx.u.account, ops.clone(), "w25-short", BIG.0, exp, need - 1).await?;
+    fails_with(&r, "E_GAS");
+    let after = (tok_bal(&sx).await?, sx.env.near_balance(sx.env.fees.id()).await?, credit(&sx).await?);
+    assert_eq!(after, before, "nothing moved below the need");
+    let r = okr(sx.env.exec_tgas(&sx.u.device, &sx.u.account, ops, "w25", BIG.0, exp, attach).await?)?;
+    let (used, fee_paid) = settled(&r);
+    assert_eq!((used, fee_paid), (amount, fee(out)), "sold, the fee on the credited output");
+    assert_eq!(credit(&sx).await?, 0, "the whole credit paid out");
+    let methods = |c: Vec<ceiling::Call>| c.into_iter().map(|c| c.method).collect::<Vec<_>>();
+    let own = methods(ceiling::calls_on(&sx.env.worker, &r, &sx.u.account, &sx.u.account).await?);
+    let at_tok = methods(ceiling::calls_on(&sx.env.worker, &r, &sx.u.account, sx.token.id()).await?);
+    for m in ["on_shards_sold", "on_shards_settled"] {
+        assert!(own.iter().any(|c| c == m), "{m} never ran: {own:?}");
+    }
+    for m in ["sell_exact_in", "withdraw_quote"] {
+        assert!(at_tok.iter().any(|c| c == m), "token.{m} never ran: {at_tok:?}");
+    }
+    // on_shards_sold's own term of GAS_SHARDS_SOLD_CB (lib.rs: 12, 5 before C70-42 B2, + withdraw_quote + on_shards_settled + 2 action
+    // fees), net of its two calls' send fees (the 2 GAS_PER_ACTION reserve them)
+    let (to_self, to_other) = ceiling::call_send_fees(&sx.env).await?;
+    let at = ceiling::cb_at_2mb(&sx.env, &r, sx.u.device.id(), &sx.u.account, "on_shards_sold").await?;
+    let short = ceiling::two_x_own(
+        &format!("on_shards_sold at {g} (256 seen ids)"),
+        (at, at - to_self - to_other),
+        ceiling::src_own("GAS_SHARDS_SOLD_CB"),
+        "GAS_SHARDS_SOLD_CB own",
+    );
+    assert!(short.is_none(), "short of the 2x rule: {short:?}");
+    let burnt = r.total_gas_burnt.as_gas() as f64 / 1e12;
+    println!("CROSSING w25 Shards sell at {g} (device) | need {need} | attached {attach} TGas | burnt {burnt:.3} TGas in all");
+    assert!(burnt < attach as f64, "burnt {burnt:.3} of {attach}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn w25_shards_sell_at_the_client_attach() -> Result<()> {
+    w25_shards_sell(50, (273, 283)).await
+}
+
+#[tokio::test]
+async fn w25_shards_sell_at_the_op_cap_100() -> Result<()> {
+    w25_shards_sell(100, (323, 333)).await
 }

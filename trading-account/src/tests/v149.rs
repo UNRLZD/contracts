@@ -51,10 +51,16 @@ fn unr_a08_delegated_relayer_fire_refused() {
     );
     delegated("mallory.near", T0 + 2);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(sell), order_sell_ops(NEAR, 4 * NEAR)))),
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            U64(sell),
+            order_sell_ops(NEAR, 4 * NEAR),
+            None,
+            crate::tests::rev(U64(sell))
+        ))),
         "E_NOT_SELF_SIGNED"
     );
-    // token -> token: device-only for the relayer
+    // token -> token (device-only for the relayer through 1.6.x; the relayer's own fire since 1.7.0, C70-57:
+    // unr_a08_self_signed_paths_unchanged): a delegated fire is refused the same way
     let t2t = place_token_to_token(&mut c);
     let ops = vec![Op::FtTransferCall {
         token: a("meme.near"),
@@ -63,14 +69,14 @@ fn unr_a08_delegated_relayer_fire_refused() {
         msg: rhea_msg("meme.near", "usdc.near", 5),
         gas: U64(150 * TGAS),
     }];
-    ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
-    assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(t2t), ops.clone()))),
-        "E_RELAYER_SELL_ONLY"
-    );
     delegated("mallory.near", T0 + 2);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(t2t), ops.clone()))),
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            U64(t2t),
+            ops.clone(),
+            None,
+            crate::tests::rev(U64(t2t))
+        ))),
         "E_NOT_SELF_SIGNED"
     );
     // nothing went Pending, the week is untouched
@@ -128,7 +134,12 @@ fn unr_a08_every_key_path_refuses_delegate() {
         ),
         ("remove_withdraw_destination", Box::new(|c| c.remove_withdraw_destination(0))),
         ("withdraw_from_intents", Box::new(|c| c.withdraw_from_intents(a("wrap.near"), U128(1)))),
-        ("execute_order", Box::new(move |c| c.execute_order(U64(id), order_buy_ops(NEAR, 5)))),
+        (
+            "execute_order",
+            Box::new(move |c| {
+                c.execute_order(U64(id), order_buy_ops(NEAR, 5), None, crate::tests::rev(U64(id)))
+            }),
+        ),
     ];
     // the list is exactly the key-reachable surface
     let mut names: Vec<&str> = calls.iter().map(|(n, _)| *n).collect();
@@ -166,14 +177,26 @@ fn unr_a08_self_signed_paths_unchanged() {
         msg: rhea_msg("meme.near", "usdc.near", 5),
         gas: U64(150 * TGAS),
     }];
+    // the relayer's rule (1.7.0, C70-85: its fire registers a non-wNEAR output; a device fire needs not), then its
+    // fire of a token -> token order (C70-57)
+    let t2t_dev = place_token_to_token(&mut c);
+    let t2t_rel = place_token_to_token(&mut c);
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(t2t), ops.clone()))),
-        "E_RELAYER_SELL_ONLY"
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            U64(t2t),
+            ops.clone(),
+            None,
+            crate::tests::rev(U64(t2t))
+        ))),
+        "E_OUTPUT_STORAGE"
     );
+    let regs = crate::tests::out_regs(&c, Some(t2t_rel), ops.clone());
+    c.execute_order(U64(t2t_rel), regs, None, crate::tests::rev(U64(t2t_rel)));
+    assert!(c.get_order(U64(t2t_rel)).is_some_and(|o| o.pending));
     ctx(me().as_str(), 0, 10 * NEAR, T0 + 2);
-    c.execute_order(U64(t2t), ops);
-    assert!(c.get_order(U64(t2t)).is_some_and(|o| o.pending));
+    c.execute_order(U64(t2t_dev), ops, None, crate::tests::rev(U64(t2t_dev)));
+    assert!(c.get_order(U64(t2t_dev)).is_some_and(|o| o.pending));
     let sell = place_sell(&mut c, NEAR, 5);
     relayer_fire(&mut c, sell, NEAR, 5, T0 + 2);
     assert!(c.get_order(U64(sell)).is_some_and(|o| o.pending));
@@ -246,7 +269,7 @@ fn unr_a10_reopen_loop_does_not_fill_the_daily_cap() {
     assert_eq!(day(&c, T0 + 3).gas_spent_yocto.0, before);
     // the device still fires the stop-loss and withdraws
     ctx(me().as_str(), 0, 10 * NEAR, T0 + 4);
-    c.execute_order(U64(id), order_sell_ops(NEAR, 5));
+    c.execute_order(U64(id), order_sell_ops(NEAR, 5), None, crate::tests::rev(U64(id)));
     ctx(me().as_str(), 0, 10 * NEAR, T0 + 4);
     c.withdraw_to_owner(Some(a("meme.near")), U128(1));
 }
@@ -262,7 +285,7 @@ fn unr_a10_filled_device_and_stale_fires_stay_charged() {
     let before = day(&c, T0 + 2).gas_spent_yocto.0;
     // device fire, reopened: charged
     ctx(me().as_str(), 0, 10 * NEAR, T0 + 2);
-    c.execute_order(U64(id), order_sell_ops(NEAR, 5));
+    c.execute_order(U64(id), order_sell_ops(NEAR, 5), None, crate::tests::rev(U64(id)));
     settle(&mut c, token_zero(), T0 + 3);
     assert_eq!(day(&c, T0 + 3).gas_spent_yocto.0, before + charge);
     // relayer fire, filled: charged
@@ -292,9 +315,11 @@ fn rd9_1_storage_ops_on_a_reopened_relayer_fire_stay_charged() {
     let mut ops = vec![Op::StorageDeposit { token: a("wrap.near"), amount: U128(MAX_STORAGE_DEPOSIT) }; 3];
     ops.extend(order_sell_ops(NEAR, 1_000 * NEAR));
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
-    c.execute_order(U64(id), ops);
+    c.execute_order(U64(id), ops, None, crate::tests::rev(U64(id)));
     settle(&mut c, token_zero(), T0 + 3);
     let d = day(&c, T0 + 3);
     assert_eq!(d.gas_spent_yocto.0, gas0, "gas charge returned");
-    assert_eq!(d.spent_yocto.0, spent0 + 3 * MAX_STORAGE_DEPOSIT, "storage spend kept");
+    // v1.7 (WP1, MS6): a third side deposit to one target in one order is dropped (never sent, never
+    // charged); the two sent stay charged
+    assert_eq!(d.spent_yocto.0, spent0 + 2 * MAX_STORAGE_DEPOSIT, "storage spend kept");
 }

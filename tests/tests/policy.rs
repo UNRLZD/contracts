@@ -205,7 +205,9 @@ async fn owner_codes_and_device_key_restrictions() -> anyhow::Result<()> {
 #[tokio::test]
 async fn seen_orders_capacity_on_chain() -> anyhow::Result<()> {
     let env = Env::new().await?;
-    let u = env.user("cap", 10 * NEAR, (NEAR, 2 * NEAR)).await?;
+    // the day cap counts each execute's prepaid gas at GAS_PRICE_BOUND (2e8): 256 at the clients' 46 TGas are 2.36 N
+    // (W33: E_CAP_DAILY past ~217 of them under a 2 N cap), so the cap leaves room for the 256
+    let u = env.user("cap", 10 * NEAR, (NEAR, 5 * NEAR)).await?;
     let acc = u.account.clone();
     let mut devices = vec![u.device.clone()];
     for _ in 0..7 {
@@ -214,12 +216,17 @@ async fn seen_orders_capacity_on_chain() -> anyhow::Result<()> {
             .call(&acc, "owner_add_key")
             .args_json(json!({"public_key": sk.public_key(), "kind": "FunctionCall"}))
             .deposit(NearToken::from_yoctonear(1))
+            // the terminal's 1.7.0 attach (DOOR_ADD_KEY, @nt/trade ownerDoorGasTgas); the 20 TGas hand-set
+            // here on 8 Nov is under on_key_added's reserve GAS_KEY_ADDED_CB, about 36.4 TGas (C70-42 B2)
+            .gas(Gas::from_tgas(DOOR_ADD_KEY))
             .transact()
             .await?)?;
         devices.push(Account::from_secret_key(acc.clone(), sk, &env.worker));
     }
     let exp = env.now_ns().await? + 119_000_000_000;
     let tiny = json!([{"NearDeposit": {"amount": "1"}}]);
+    // the clients' attach for it (`ceiling::client_tgas`: the run 8 + GAS_OVERHEAD + 10); 30 was 1.6.x's need + 3
+    let tgas = ceiling::client_tgas(&tiny);
     let t0 = std::time::Instant::now();
     let mut tasks = vec![];
     for (k, dev) in devices.into_iter().enumerate() {
@@ -228,7 +235,7 @@ async fn seen_orders_capacity_on_chain() -> anyhow::Result<()> {
             for i in 0..32 {
                 let r = dev.call(&acc, "execute")
                     .args_json(json!({"ops": tiny, "client_order_id": format!("k{k}-{i}"), "expires_at_ns": exp.to_string(), "max_in_yocto": "0"}))
-                    .gas(Gas::from_tgas(30)).transact().await.unwrap();
+                    .gas(Gas::from_tgas(tgas)).transact().await.unwrap();
                 assert!(r.is_success(), "k{k}-{i}: {:?}", r.into_result().err());
             }
         }));

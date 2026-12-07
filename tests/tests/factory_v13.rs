@@ -15,6 +15,16 @@ use serde_json::{json, Value};
 const INTENTS_HASH: &str = "HUJ89jxFhsXF17XS8L5kmxz7te8AKfdWw2xzrVYo7aoj";
 /// mainnet trade.unrlzd.near = factory 1.2.0 (deploy/contracts/mainnet.expected.json).
 const FACTORY_120_HASH: &str = "AK2VXZnsFvJgK6XX9y5RoFEx985wq41nL3VEg2cp77dC";
+/// mainnet trade.unrlzd.near = factory 1.3.0 (deploy/contracts/mainnet.expected.json `factory_code_hash`): the code
+/// mainnet's in-place 1.2.0 redeploy installed, so the 1.2.0 → 1.3.0 tests below keep testing it (`out("factory")` is
+/// 1.4.0, which goes in over 1.3.0: tests/factory_lever.rs `lever_on_mainnet_130`).
+const FACTORY_130_HASH: &str = "4Ui31XRhDrQQafyETqbhcbxTPkCdx6e4UT7ntrSpaMnC";
+
+async fn factory_130() -> anyhow::Result<Vec<u8>> {
+    let code = mainnet_code("trade.unrlzd.near").await?;
+    assert_eq!(code_hash(&code), FACTORY_130_HASH, "not the pinned mainnet factory 1.3.0");
+    Ok(code)
+}
 const DEPOSIT: u128 = NEAR; // ≥ min_funding (0.7 N with the harness's one DCL dex)
 const PENDING: u128 = NEAR / 100;
 const MIN: u64 = 60_000_000_000;
@@ -666,7 +676,7 @@ fn full_allowlist(env: &Env) -> Value {
     Value::Array(v)
 }
 
-/// The mainnet factory 1.2.0 code (pinned), redeployed in place with 1.3.0: config, account ids
+/// The mainnet factory 1.2.0 code (pinned), redeployed in place with 1.3.0 (the pinned mainnet code): config, account ids
 /// and the `created` set survive; `create_account` (NEAR wallets) works unchanged before and
 /// after; the signed path stays closed until the admin flags the code hash; the 1.2.0
 /// `set_code_hash(code_hash)` call shape still works (and clears the flag).
@@ -679,7 +689,8 @@ async fn migrate_120_to_130_in_place() -> anyhow::Result<()> {
     assert!(env.factory.view("get_approved_code_hashes").await.is_err());
 
     let c = setup_raw(env, false).await?;
-    c.env.factory.as_account().deploy(&out("factory")).await?.into_result()?;
+    let factory_130 = factory_130().await?;
+    c.env.factory.as_account().deploy(&factory_130).await?.into_result()?;
     assert_eq!(c.env.factory.view("get_config").await?.json::<Value>()?, before_cfg);
     assert_eq!(c.env.account_for(alice.owner.id()).await?, alice.account);
     let sc: Value = c.env.factory.view("get_signed_config").await?.json()?;
@@ -830,7 +841,7 @@ async fn migrate_120_to_130_in_place() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The mainnet go-live path: the real 1.2.0 factory is redeployed in place with the one-time
+/// The mainnet go-live path: the real 1.2.0 factory is redeployed in place (with the pinned mainnet 1.3.0) with the one-time
 /// bootstrap `migrate{code_hash, signed_code, dex_allowlist}` in the SAME tx (deploy + call,
 /// atomic). The code hash, signed flag and 24-entry allowlist apply at once (no 24 h wait);
 /// a failed bootstrap reverts the deploy too; a second bootstrap is refused; `migrate` is
@@ -841,13 +852,13 @@ async fn bootstrap_120_to_130_in_one_tx() -> anyhow::Result<()> {
     let alice = env.user("alice", 2 * NEAR, (NEAR, 5 * NEAR)).await?;
     let c = setup_raw(env, false).await?;
     let full = full_allowlist(&c.env);
-    let code = out("factory");
+    let factory_130 = factory_130().await?;
     let boot = |list: Value| {
         c.env
             .factory
             .as_account()
             .batch(c.env.factory.id())
-            .deploy(&code)
+            .deploy(&factory_130)
             .call(
                 near_workspaces::operations::Function::new("migrate")
                     .args_json(

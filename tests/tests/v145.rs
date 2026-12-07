@@ -74,11 +74,14 @@ async fn v145_ra4_1_upgrade_race_keeps_ak_in_role_set() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// RA4-5: a raise that matured before an upgrade is applied, not pushed back; a destination
-/// still pending at the upgrade gets a full delay from then.
+/// RA4-5: a raise that matured before an upgrade is applied, not pushed back. v1.7 (WP4, D2.4): a
+/// destination 1.6.0 left pending is active from the upgrade (1.4.5-1.6.0 gave it a full hour from
+/// then, RA4-5b): RED on the parent (re-armed).
 #[tokio::test]
 async fn v145_ra4_5_matured_raise_applied_pending_dest_rearmed() -> anyhow::Result<()> {
-    let env = Env::new().await?;
+    // v1.7 (plan §5.1 U4): a same-version reinstall re-arms nothing, so the hop starts from the
+    // published 1.6.0 code (its door removes `sv`: migrate sees a hop from older code)
+    let env = Env::new_with(Some(out("trading_account_v1_6_0")), None).await?;
     let u = env.user("ra45", 10 * NEAR, (NEAR, 2 * NEAR)).await?;
     let owner = |m: &str, a: Value| {
         u.owner.call(&u.account, m).args_json(a).deposit(NearToken::from_yoctonear(1)).gas(Gas::from_tgas(60))
@@ -88,6 +91,13 @@ async fn v145_ra4_5_matured_raise_applied_pending_dest_rearmed() -> anyhow::Resu
     env.worker.fast_forward(100).await?;
     let per_block = ((env.now_ns().await? - t0) / 100).max(1);
     env.worker.fast_forward(3_600_000_000_000 / per_block + 10).await?;
+    // block time varies (the 100 measured blocks are not the next ones'): step on until the hour has passed
+    for _ in 0..20 {
+        if env.now_ns().await? >= t0 + 3_600_000_000_000 {
+            break;
+        }
+        env.worker.fast_forward(200).await?;
+    }
     assert_eq!(env.config(&u.account).await?["caps"], caps_json((30 * NEAR, 60 * NEAR)), "matured");
     let r = okr(owner(
         "owner_add_withdraw_destination",
@@ -121,6 +131,10 @@ async fn v145_ra4_5_matured_raise_applied_pending_dest_rearmed() -> anyhow::Resu
     );
     assert_eq!(caps, caps_json((30 * NEAR, 60 * NEAR)), "a matured raise was pushed back");
     assert!(pending.is_null(), "{pending}");
-    assert!(after > before, "pending destination not re-armed");
+    let now = env.now_ns().await?;
+    assert!(after < before && after <= now, "a pending destination waits on: {after} (added for {before})");
+    assert_eq!(view(&env, &u.account, "get_withdraw_destinations").await?[0]["active"], json!(true));
+    assert!(r.logs().iter().any(|l| l.contains("withdraw_destinations_active")), "{:?}", r.logs());
+    assert!(!r.logs().iter().any(|l| l.contains("rearmed")));
     Ok(())
 }

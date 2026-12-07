@@ -165,16 +165,15 @@ fn bps(x: u128) -> u128 {
     fee(x)
 }
 
-/// Upper bound of the execute tx's own gas refund (300 TGas prepaid x the sandbox gas price
-/// 1e9): it is paid to the signer = the trading account and lands BEFORE on_curve_settled, so a
-/// measured delta includes it (finding F1: a NearIn fee is under-charged by at most bps of it).
-const GAS_REFUND_MAX: u128 = 300 * TGAS as u128 * 1_000_000_000;
-
-/// NearIn fee: bps x (amount - measured refund), where the measured refund = real refund + the
-/// tx's gas refund (<= GAS_REFUND_MAX).
+/// NearIn fee (TA venues/settle.rs `curve_fee` "near_in", 1.7.0 WP1 X-19): bps x (amount -
+/// measured refund). The tx's gas refunds (to the signer = the account, within [0, GAS_ALLOWANCE])
+/// land before on_curve_settled and 1.7.0 subtracts GAS_ALLOWANCE, so the measured refund is
+/// within [real - GAS_ALLOWANCE, real]: the fee is never under-charged (F1) and over-charged by at
+/// most bps x GAS_ALLOWANCE, only when a refund happened. (1.6.0 subtracted prepaid x 2e8, below the
+/// refunds: its fee was under-charged by at most bps of them, the bound this used to assert.)
 fn assert_near_in_fee(fee_: u128, amount: u128, real_refund: u128) {
-    let hi = bps(amount - real_refund);
-    let lo = bps(amount.saturating_sub(real_refund + GAS_REFUND_MAX));
+    let lo = bps(amount - real_refund);
+    let hi = bps((amount - real_refund + GAS_ALLOWANCE).min(amount));
     assert!(fee_ <= hi && fee_ >= lo, "NearIn fee {fee_} not in [{lo}, {hi}]");
 }
 
@@ -212,7 +211,7 @@ async fn chipfi_fresh(e: &VEnv) -> Result<(String, String)> {
     let coin = pinned("c1.chipfi.near", Some("EqJ9ZeUmrHrLtjCHJ4UVGtkYaGcgqVFGX1KhWQQ6qiFv")).await?;
     let gd =
         sub(&e.root, "gdeploy", 100 * NEAR).await?.deploy(&out("global_deployer")).await?.into_result()?;
-    ok(gd.call("deploy").args_borsh(coin.clone()).gas(Gas::from_tgas(300)).transact().await?)?;
+    publish_global(&gd, &coin).await?;
     let f = install_code(
         &e.worker,
         "chipfi.near",
@@ -308,17 +307,26 @@ async fn umbra_near_buy_sell() -> Result<()> {
     assert_eq!(s1.spent - s0.spent, reg + NEAR + u(&st["fee"]), "spend = storage + input + fee charged");
     let got = s1.tok - s0.tok;
 
-    // slippage: min_out above what 1 N can buy -> the buy panics, deposit back, no fee, spend back
+    // slippage: min_out above what 1 N can buy -> the buy panics, deposit back, no fee, spend back. The gas refunds
+    // (bought at 1e9 a gas) land a few blocks after `transact` returns: both snapshots wait for them (W33: 0.023 N of
+    // the second tx's prepaid was still out at the second snapshot)
+    e.worker.fast_forward(5).await?;
     let s2 = snap(&e, &t, tok).await?;
     let r = e.exec(&t, json!([trade("CurveBuy", tok, NEAR, got * 10, json!({}))]), "b2", 2 * NEAR).await?;
     let st = settled(&r);
     assert_eq!(u(&st["used"]), 0, "{st}");
     assert_eq!(u(&st["fee"]), 0);
+    e.worker.fast_forward(5).await?;
     let s3 = snap(&e, &t, tok).await?;
     assert_eq!(s3.tok, s2.tok);
     assert_eq!(s3.fees, s2.fees);
     assert_eq!(s3.spent, s2.spent, "spend returned");
-    assert!(s2.near - s3.near < NEAR / 50, "deposit came back (only gas lost)");
+    assert!(
+        s2.near - s3.near < NEAR / 50,
+        "deposit came back (only gas lost): {} yocto lost, {:?}",
+        s2.near - s3.near,
+        gas_by_receipt(&r)
+    );
 
     // sell half; min_out = a floor we know the curve pays (fee on min(arrived, min_out bound))
     let half = got / 2;
@@ -391,20 +399,25 @@ async fn umbra_q_buy_sell() -> Result<()> {
     assert!(e.ft(q.id(), &t.id).await? > 10u128.pow(18) - qin, "Q paid out");
     assert_eq!(u(&st["fee"]), 0);
 
-    // raw FtTransferCall to the token: the only accepted msg is {"action":"buy","min_out"}
+    // raw FtTransferCall to the token: v1.7 (WP1, A-01 / UNR-C-01) no raw transfer reaches a curve
+    // venue, from any key, so the pad's own good buy msg {"action":"buy","min_out"} and every other
+    // shape are E_RAW_TRANSFER before any parser (1.6.0's parser took the good one, refused the rest
+    // E_BAD_MSG / E_MIN_OUT); no Q moves
     let raw = |msg: &str| {
         json!([{"FtTransferCall": {"token": NVDA, "receiver_id": tok, "amount": "1000", "msg": msg,
             "gas": G.to_string()}}])
     };
+    let q_held = e.ft(q.id(), &t.id).await?;
     let r =
         e.exec(&t, raw(r#"{"action":"buy","min_out":"1","receiver_id":"evil.near"}"#), "qr1", NEAR).await?;
-    fails_with(&r, "E_BAD_MSG");
+    fails_with(&r, "E_RAW_TRANSFER");
     let r = e.exec(&t, raw(r#"{"action":"buy","min_out":"0"}"#), "qr2", NEAR).await?;
-    fails_with(&r, "E_MIN_OUT");
+    fails_with(&r, "E_RAW_TRANSFER");
     let r = e.exec(&t, raw(r#"{"action":"sell","min_out":"1"}"#), "qr3", NEAR).await?;
-    fails_with(&r, "E_BAD_MSG");
+    fails_with(&r, "E_RAW_TRANSFER");
     let r = e.exec(&t, raw(r#"{"action":"buy","min_out":"1"}"#), "qr4", NEAR).await?;
-    ok(r)?;
+    fails_with(&r, "E_RAW_TRANSFER");
+    assert_eq!(e.ft(q.id(), &t.id).await?, q_held, "no raw transfer moved Q");
     Ok(())
 }
 
@@ -528,8 +541,8 @@ async fn quote(e: &VEnv, pad: &str, tok: &str, buy: bool, amount: u128) -> Resul
 }
 
 /// Happy buy (min_out = 99% of the quote) + slippage buy (min_out 2x) + happy sell of half (min_out
-/// = 99% of the quote: fee = bps x min_out exactly, which also proves the payout arrived before
-/// on_curve_settled) + slippage sell, through `execute`, for a NEAR-quoted token pad.
+/// = 99% of the quote: fee within bps x [min_out - GAS_ALLOWANCE, min_out] (X-19), which also proves
+/// the payout arrived before on_curve_settled) + slippage sell, through `execute`, for a NEAR-quoted token pad.
 async fn near_roundtrip(e: &VEnv, t: &Ta, pad: &str, tok: &str, reg: u128, amount: u128) -> Result<()> {
     let s0 = snap(e, t, tok).await?;
     let qb = quote(e, pad, tok, true, amount).await?;
@@ -575,8 +588,8 @@ async fn near_roundtrip(e: &VEnv, t: &Ta, pad: &str, tok: &str, reg: u128, amoun
     let s3 = snap(e, t, tok).await?;
     assert_eq!(s2.tok - s3.tok, half);
     assert!(s3.near + NEAR / 10 > s2.near + floor, "{pad}: NEAR paid out");
-    assert_eq!(u(&st["fee"]), bps(floor), "{pad}: payout must be in before on_curve_settled");
-    assert_eq!(s3.fees - s2.fees, bps(floor));
+    assert_near_out_fee(u(&st["fee"]), floor, pad);
+    assert_eq!(s3.fees - s2.fees, u(&st["fee"]));
 
     // slippage sell
     let r = e
@@ -711,13 +724,18 @@ async fn chipfi_q_buy_sell() -> Result<()> {
     ok(r.clone())?;
     assert!(e.ft(q.id(), &t.id).await? >= q0 + qs * 99 / 100, "Q paid by claim");
     assert_eq!(u(&st["fee"]), 0);
-    // raw FtTransferCall pair buy: only {"min_out"}; for_account / unknown fields refused
+    // raw FtTransferCall pair buy: for_account / unknown fields / min_out 0 refused. v1.7 (WP1, A-01 /
+    // UNR-C-01): every raw transfer to a curve venue is E_RAW_TRANSFER, from any key, before any parser
+    // (1.6.0's parser: E_BAD_MSG / E_MIN_OUT); no Q moves
+    let q_held = e.ft(q.id(), &t.id).await?;
     let raw = |msg: &str| json!([{"FtTransferCall": {"token": NVDA, "receiver_id": tok, "amount": "1000", "msg": msg, "gas": G.to_string()}}]);
     fails_with(
         &e.exec(&t, raw(r#"{"min_out":"1","for_account":"evil.near"}"#), "cq-r1", NEAR).await?,
-        "E_BAD_MSG",
+        "E_RAW_TRANSFER",
     );
-    fails_with(&e.exec(&t, raw(r#"{"min_out":"0"}"#), "cq-r2", NEAR).await?, "E_MIN_OUT");
+    fails_with(&e.exec(&t, raw(r#"{"min_out":"0"}"#), "cq-r2", NEAR).await?, "E_RAW_TRANSFER");
+    fails_with(&e.exec(&t, raw(r#"{"min_out":"1"}"#), "cq-r2b", NEAR).await?, "E_RAW_TRANSFER");
+    assert_eq!(e.ft(q.id(), &t.id).await?, q_held, "no raw transfer moved Q");
     // wNEAR is never a chipfi pair input through FtTransferCall (NEAR buys are payable)
     let r = e
         .exec(
@@ -728,7 +746,7 @@ async fn chipfi_q_buy_sell() -> Result<()> {
             NEAR,
         )
         .await?;
-    fails_with(&r, "E_BAD_MSG");
+    fails_with(&r, "E_RAW_TRANSFER");
     Ok(())
 }
 
@@ -825,20 +843,18 @@ async fn token0_exact_out_buy_sell() -> Result<()> {
 
 // ======================= RevShare =======================
 
-/// RevShare bonding (l0.revshare-launch.near): wNEAR buy by ft_transfer_call (Settle Wrap, wrap's
-/// resolve is trusted); sell = escrow -> wNEAR ft_transfer -> on_sell (never seen on mainnet: first
-/// run here); a second sell while one is in flight panics "Sell in flight" (-> refund, no fee).
-#[tokio::test]
-async fn revshare_buy_sell() -> Result<()> {
-    let e = venv().await?;
-    let tok = "l0.revshare-launch.near";
-    let c = import(&e, tok, "9gNvjBnKKuvujP6LwynYjqhDJ92fRkN2ozjZvzFjVapX").await?;
+const RS_TOK: &str = "l0.revshare-launch.near";
+
+/// RevShare's l0 token, the real mainnet wasm and state, its wNEAR reserve seeded in the sandbox wrap, and a TA of
+/// `fund` with `caps` that lists the pad.
+async fn revshare_ta(e: &VEnv, name: &str, fund: u128, caps: (u128, u128)) -> Result<Ta> {
+    let c = import(e, RS_TOK, "9gNvjBnKKuvujP6LwynYjqhDJ92fRkN2ozjZvzFjVapX").await?;
     // the token's wNEAR reserve lives in wrap.near's state: seed it in the sandbox wrap
-    let launch = view(&e, tok, "get_launch", json!({})).await?;
+    let launch = view(e, RS_TOK, "get_launch", json!({})).await?;
     let reserve = u(&launch["curve_quote"]);
     ok(c.as_account()
         .call(e.wrap.id(), "storage_deposit")
-        .args_json(json!({"account_id": tok}))
+        .args_json(json!({"account_id": RS_TOK}))
         .deposit(NearToken::from_yoctonear(STORAGE))
         .transact()
         .await?)?;
@@ -848,14 +864,18 @@ async fn revshare_buy_sell() -> Result<()> {
         .deposit(NearToken::from_yoctonear(reserve))
         .transact()
         .await?)?;
-    let t = e
-        .ta(
-            "rs",
-            20 * NEAR,
-            (10 * NEAR, 20 * NEAR),
-            vec![json!({"id": "revshare-launch.near", "kind": {"TokenCurve": "RevShare"}})],
-        )
-        .await?;
+    e.ta(name, fund, caps, vec![json!({"id": "revshare-launch.near", "kind": {"TokenCurve": "RevShare"}})])
+        .await
+}
+
+/// RevShare bonding (l0.revshare-launch.near): wNEAR buy by ft_transfer_call (Settle Wrap, wrap's
+/// resolve is trusted); sell = escrow -> wNEAR ft_transfer -> on_sell (never seen on mainnet: first
+/// run here); a second sell while one is in flight panics "Sell in flight" (-> refund, no fee).
+#[tokio::test]
+async fn revshare_buy_sell() -> Result<()> {
+    let e = venv().await?;
+    let tok = RS_TOK;
+    let t = revshare_ta(&e, "rs", 20 * NEAR, (10 * NEAR, 20 * NEAR)).await?;
     let reg = u(&view(&e, tok, "storage_balance_bounds", json!({})).await?["min"]);
     let amount = NEAR;
     let qb = quote(&e, "revshare", tok, true, amount).await?;
@@ -885,11 +905,16 @@ async fn revshare_buy_sell() -> Result<()> {
     assert_eq!(u(&st["used"]), 0);
     assert_eq!(u(&st["fee"]), 0);
 
-    // sell a third: wNEAR payout
+    // sell a third. C70-35 (owner Q9, "sells pay native NEAR"): the pad pays wNEAR by ft_transfer, credited before the
+    // settle; the settle measures that credit (wrap.ft_balance_of before and after) and unwraps exactly it, so the
+    // proceeds end as native NEAR and wNEAR the account brought in stays (seeded here, 0.01 N)
+    let held = NEAR / 100;
+    ok(e.exec(&t, json!([{"NearDeposit": {"amount": held.to_string()}}]), "rs-w", held).await?)?;
     let got = s1.tok - s0.tok;
     let part = got / 3;
     let qs = quote(&e, "revshare", tok, false, part).await?;
     let w0 = e.ft(e.wrap.id(), &t.id).await?;
+    assert!(w0 >= held, "the seeded wNEAR is held");
     let s2 = snap(&e, &t, tok).await?;
     let r = e
         .exec(&t, json!([trade("CurveSell", tok, part, qs * 99 / 100, json!({}))]), "rs-s", 3 * NEAR)
@@ -897,13 +922,40 @@ async fn revshare_buy_sell() -> Result<()> {
     let st = settled(&r);
     println!("revshare sell: {st} fails={:?} logs={:?}", r.receipt_failures(), r.logs());
     ok(r.clone())?;
+    e.worker.fast_forward(3).await?;
     let s3 = snap(&e, &t, tok).await?;
     assert_eq!(s2.tok - s3.tok, part);
-    assert!(e.ft(e.wrap.id(), &t.id).await? >= w0 + qs * 99 / 100, "wNEAR paid to the account");
     assert_eq!(u(&st["fee"]), bps(qs * 99 / 100), "wnear_out: fee on the min_out bound");
+    assert_eq!(e.ft(e.wrap.id(), &t.id).await?, w0, "no wNEAR left from the sell; the held wNEAR stays");
+    // qs = the pad's exact payout (quote_sell at the sell's state, nothing in between): native + qs - fee - gas
+    let paid = s3.near + NEAR / 100 - s2.near;
+    println!("revshare sell native: s2 {} s3 {} qs {qs} fee {}", s2.near, s3.near, bps(qs * 99 / 100));
+    // the device signs and pays the gas; the account earns its receipts' contract reward (+0.0012 N measured at
+    // b730a54ad), under 0.005 N, half the 0.01 N held, so a swept held wNEAR would still fail here
+    assert!(
+        s3.near <= s2.near + qs - bps(qs * 99 / 100) + NEAR / 200,
+        "native up by the proceeds less the fee (plus the gas reward), never the held wNEAR too"
+    );
+    assert!(paid >= qs - bps(qs * 99 / 100), "the proceeds arrived as native NEAR (less gas)");
+    let unwrapped: Vec<Value> = r
+        .logs()
+        .iter()
+        .filter_map(|l| l.strip_prefix("EVENT_JSON:"))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["event"] == "refund_unwrapped")
+        .map(|v| v["data"].clone())
+        .collect();
+    assert_eq!(unwrapped.len(), 1, "one unwrap of the proceeds: {unwrapped:?}");
+    assert_eq!((u(&unwrapped[0]["amount"]), unwrapped[0]["ok"].as_bool()), (qs, Some(true)));
+    let calls = ceiling::calls_on(&e.worker, &r, &t.id, &t.id).await?;
+    for c in &calls {
+        println!("CBGAS revshare sell {} prepaid {:.3} burnt {:.3}", c.method, c.prepaid, c.burnt);
+    }
     println!("revshare after sell: {}", view(&e, tok, "get_launch", json!({})).await?["sell_in_flight"]);
 
-    // two sells in parallel: the second must not double-spend; "Sell in flight" -> refund
+    // two sells in parallel: the second must not double-spend (the pad's "Sell in flight" refund) nor double count
+    // the first's wNEAR credit (C70-35: a second measured sell is refused E_Q_BUSY at `run` while one is in flight,
+    // nothing moved); every part that sold ends as native NEAR, the held wNEAR stays
     let exp = e.worker.view_block().await?.timestamp() + 60_000_000_000;
     let mk = |id: &str| {
         t.device
@@ -919,8 +971,14 @@ async fn revshare_buy_sell() -> Result<()> {
     let (a, b) = tokio::join!(mk("rs-p1"), mk("rs-p2"));
     let (a, b) = (a?, b?);
     let (sa, sb) = (settled(&a), settled(&b));
-    let fl = |r: &ExecutionFinalResult| format!("{:?}", r.receipt_failures()).contains("Sell in flight");
-    println!("parallel sells: a={sa} inflight={} b={sb} inflight={}", fl(&a), fl(&b));
+    let has = |r: &ExecutionFinalResult, m: &str| format!("{:?}", r.receipt_failures()).contains(m);
+    println!(
+        "parallel sells: a={sa} inflight={} busy={} b={sb} inflight={} busy={}",
+        has(&a, "Sell in flight"),
+        has(&a, "E_Q_BUSY"),
+        has(&b, "Sell in flight"),
+        has(&b, "E_Q_BUSY")
+    );
     for r in [&a, &b] {
         for f in r.receipt_failures() {
             println!(
@@ -929,12 +987,138 @@ async fn revshare_buy_sell() -> Result<()> {
             );
         }
     }
+    e.worker.fast_forward(3).await?;
     let after = snap(&e, &t, tok).await?;
     let sold = u(&sa["used"]) + u(&sb["used"]);
     assert_eq!(before.tok - after.tok, sold, "tokens leave only for a sell that settled as used");
-    if fl(&a) || fl(&b) {
+    if has(&a, "Sell in flight") || has(&b, "Sell in flight") || has(&a, "E_Q_BUSY") || has(&b, "E_Q_BUSY") {
         assert!(u(&sa["used"]) == 0 || u(&sb["used"]) == 0);
     }
+    assert_eq!(e.ft(e.wrap.id(), &t.id).await?, w0, "no wNEAR left from either sell; the held wNEAR stays");
+    Ok(())
+}
+
+/// W39 (card queue-contract C70-35, layout section 11.1, the 300-500 rule, CTO 25 Nov 11:56Z): a RevShare sell at the
+/// clients' op gas (packages/trade venues/pads.ts revshare sell 95, apps/signer venues.ts) with the fee hop, its
+/// proceeds unwrapped: pad.sell (+ wrap.ft_balance_of beside it) -> wrap.ft_transfer -> pad.on_sell ->
+/// on_curve_settled -> wrap.ft_balance_of -> on_wnear_credited -> the hop (wrap.ft_balance_of -> on_sell_fee ->
+/// wrap.near_withdraw(fee) -> on_sell_fee_final) -> wrap.near_withdraw(the rest) -> on_refund_unwrapped. Run: 95 + 5 +
+/// GAS_CALLBACK 22 + 5 + GAS_FEE_HOP 69 + SELL_UNWRAP_TGAS 36 + SELL_MEASURE_TGAS 47 = 279, need 307, the device
+/// attaches 317 (fee-hop.ts: the budget + the hop + executeMargin 38; C70-42 B2: unwrap 31 -> 36 and the hop 62 -> 69,
+/// 267 / 295 / 305 before): past
+/// 300 at the attach. One TGas below the need
+/// is E_GAS with nothing moved; at the attach it lands: the fee paid from the proceeds, the rest native NEAR, the
+/// wNEAR the account held before (0.01 N) untouched. A 40 N position, so the 1% fee (~0.37 N) passes the prepaid gas
+/// (0.305 N at 1e9 a gas) and both the run and the settle hop (W37's premise).
+#[tokio::test]
+async fn w39_revshare_sell_fee_hop_at_the_attach() -> Result<()> {
+    let e = venv().await?;
+    let tok = RS_TOK;
+    let tid: AccountId = tok.parse()?;
+    let t = revshare_ta(&e, "rsh", 50 * NEAR, (50 * NEAR, 100 * NEAR)).await?;
+    let reg = u(&view(&e, tok, "storage_balance_bounds", json!({})).await?["min"]);
+    let amount = 40 * NEAR;
+    let qb = quote(&e, "revshare", tok, true, amount).await?;
+    let buy = json!([storage(tok, reg), {"NearDeposit": {"amount": amount.to_string()}},
+        trade("CurveBuy", tok, amount, qb * 99 / 100, json!({}))]);
+    ok(e.exec(&t, buy, "rsh-b", amount + NEAR).await?)?;
+    let held = NEAR / 100;
+    ok(e.exec(&t, json!([{"NearDeposit": {"amount": held.to_string()}}]), "rsh-w", held).await?)?;
+    let w0 = e.ft(e.wrap.id(), &t.id).await?;
+    assert_eq!(w0, held, "only the seeded wNEAR is held");
+    let got = e.ft(&tid, &t.id).await?;
+    let qs = quote(&e, "revshare", tok, false, got).await?;
+    let min = qs * 99 / 100;
+    let op_tgas = 95;
+    let ops = json!([trade("CurveSell", tok, got, min, json!({"gas": (op_tgas * TGAS).to_string()}))]);
+    let (act, cb, hop) =
+        (ceiling::entry_tgas("GAS_PER_ACTION"), ceiling::gas_callback(), ceiling::entry_tgas("GAS_FEE_HOP"));
+    let run = op_tgas
+        + act
+        + cb
+        + act
+        + hop
+        + ceiling::entry_tgas("SELL_UNWRAP_TGAS")
+        + ceiling::entry_tgas("SELL_MEASURE_TGAS");
+    let need = run + ceiling::gas_overhead();
+    let attach = need + 10;
+    assert_eq!((run, need, attach), (279, 305, 315), "run / need / attach at GAS_OVERHEAD 26");
+    // W37's premise: RESERVE holds without the fee, not with it, also once the gas refund is back
+    let prepay = |tgas: u64| u128::from(tgas) * NEAR / 1_000;
+    assert!(prepay(attach) < bps(min), "premise: the fee is past the prepaid");
+    let (er, tr, tidr) = (&e, &t, &tid);
+    let liquid = move || async move {
+        let a = er.worker.view_account(&tr.id).await?;
+        anyhow::Ok(a.balance.as_yoctonear() - u128::from(a.storage_usage) * STORAGE_PER_BYTE)
+    };
+    e.worker.fast_forward(5).await?;
+    let free = RESERVE + (prepay(attach) + bps(min)) / 2;
+    let l = liquid().await?;
+    ok(t.owner
+        .call(&t.id, "owner_withdraw")
+        .args_json(json!({"token": null, "amount": (l - free).to_string(), "to": t.owner.id()}))
+        .deposit(NearToken::from_yoctonear(1))
+        .gas(Gas::from_tgas(50))
+        .transact()
+        .await?)?;
+    e.worker.fast_forward(5).await?;
+    let free = liquid().await?;
+    assert!(free > RESERVE + prepay(attach), "premise: the reserve holds without the fee");
+    assert!(
+        free < RESERVE + bps(min),
+        "premise: not with the fee, even with the refund back: the settle hops"
+    );
+    let state = move || async move {
+        anyhow::Ok((
+            er.ft(tidr, &tr.id).await?,
+            er.ft(er.wrap.id(), &tr.id).await?,
+            er.near(er.fees.id()).await?,
+        ))
+    };
+    let before = state().await?;
+    let max_in = bps(min);
+    fails_with(&e.exec_tgas(&t, ops.clone(), "rsh-short", max_in, need - 1).await?, "E_GAS");
+    e.worker.fast_forward(5).await?;
+    assert_eq!(state().await?, before, "nothing moved below the need");
+    let r = e.exec_tgas(&t, ops, "rsh", max_in, attach).await?;
+    assert!(r.is_success(), "{:?}", r.failures());
+    assert!(r.receipt_failures().is_empty(), "a receipt failed at {attach} TGas: {:?}", r.receipt_failures());
+    assert!(r.logs().iter().all(|l| !l.contains("fee_skipped")), "the fee was paid: {:?}", r.logs());
+    let calls = ceiling::calls_on(&e.worker, &r, &t.id, &t.id).await?;
+    let names = calls.iter().map(|c| c.method.as_str()).collect::<Vec<_>>();
+    for m in
+        ["on_curve_settled", "on_wnear_credited", "on_sell_fee", "on_sell_fee_final", "on_refund_unwrapped"]
+    {
+        assert!(names.contains(&m), "{m} never ran: {names:?}");
+    }
+    for c in &calls {
+        println!("CBGAS w39 revshare hop sell {} prepaid {:.3} burnt {:.3}", c.method, c.prepaid, c.burnt);
+    }
+    e.worker.fast_forward(5).await?;
+    let (tok_after, w_after, fees_after) = state().await?;
+    assert_eq!(tok_after, 0, "the position sold");
+    assert_eq!(fees_after - before.2, bps(min), "the fee, from the proceeds");
+    assert_eq!(w_after, w0, "no wNEAR left from the sell; the held wNEAR stays");
+    let unwrapped: Vec<Value> = r
+        .logs()
+        .iter()
+        .filter_map(|l| l.strip_prefix("EVENT_JSON:"))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["event"] == "refund_unwrapped")
+        .map(|v| v["data"].clone())
+        .collect();
+    assert_eq!(unwrapped.len(), 1, "{unwrapped:?}");
+    assert_eq!(
+        (u(&unwrapped[0]["amount"]), unwrapped[0]["ok"].as_bool()),
+        (qs - bps(min), Some(true)),
+        "the credit less the fee the hop unwrapped"
+    );
+    let burnt = r.total_gas_burnt.as_gas() as f64 / 1e12;
+    println!(
+        "CROSSING w39 RevShare sell + fee hop + unwrap (device) | need {need} | attached {attach} TGas | burnt \
+         {burnt:.3} TGas in all"
+    );
+    assert!(burnt < attach as f64, "burnt {burnt:.3} of {attach}");
     Ok(())
 }
 
@@ -1384,13 +1568,15 @@ async fn gas_probe_token_pads() -> Result<()> {
         .await?
         .json::<String>()?
         .parse()?;
+    let umq_reg = u(&view(&e, umq, "storage_balance_bounds", json!({})).await?["min"]);
     let chain = |l2: u64| {
         let leg1 = json!({"FtTransferCall": {"token": e.wrap.id(), "receiver_id": rhea.id(), "amount": b.to_string(),
             "msg": json!({"force": 0, "actions": [{"pool_id": pool, "token_in": e.wrap.id(), "token_out": q.id(), "amount_in": b.to_string(),
                 "amount_out": "0", "min_amount_out": (mid * 99 / 100).to_string()}], "skip_unwrap_near": true}).to_string(),
             "gas": (80 * TGAS).to_string()}});
         let leg2 = json!({"CurveBuy": {"venue": umq, "quote": NVDA, "amount": "0", "min_out": "1", "gas": (l2 * TGAS).to_string()}});
-        json!([{"NearDeposit": {"amount": b.to_string()}}, {"Chain": {"leg1": leg1, "leg2": leg2, "q": NVDA,
+        // C70-85: a Chain carries Q's deposit and its output's (both registered above: refunded)
+        json!([{"NearDeposit": {"amount": b.to_string()}}, storage(NVDA, STORAGE), storage(umq, umq_reg), {"Chain": {"leg1": leg1, "leg2": leg2, "q": NVDA,
             "min_mid": (mid * 99 / 100).to_string(), "max_mid": (mid * 101 / 100).to_string(), "min_final": "1"}}])
     };
     let mut chain_rows = vec![];
@@ -1430,7 +1616,7 @@ async fn gas_probe_token_pads() -> Result<()> {
     Ok(())
 }
 
-/// Measurement probe, second sandbox: Kelytra (real exchange 4jqrRK3f + launch token GnQgLK9T,
+/// Measurement probe, second sandbox: Kelytra (real exchange + launch token, pinned in lib.rs,
 /// set up exactly as venues_kelytra.rs `kelytra`) and Aidols (aidols.near + aidol100, real code
 /// and mainnet state, as venues_aidols.rs `pad_case`). Kelytra's op gas covers deposit ->
 /// swap_curve -> withdraw with its #[private] callbacks.
@@ -1441,14 +1627,11 @@ async fn gas_probe_kelytra_aidols() -> Result<()> {
     // --- Kelytra (copy of venues_kelytra.rs `kelytra`) ---
     const EX: &str = "exchange.kelytradevs.near";
     const VQ: &str = "862166287209043987756113807";
-    let token_code =
-        pinned("t0.exchange.kelytradevs.near", Some("GnQgLK9T3ryRJyqAav8hztcSuBBwDhnZosWSezCZ75vF")).await?;
+    let token_code = pinned("t0.exchange.kelytradevs.near", Some(KELYTRA_TOKEN_HASH)).await?;
     let gd =
         sub(&e.root, "gdeploy", 50 * NEAR).await?.deploy(&out("global_deployer")).await?.into_result()?;
-    ok(gd.call("deploy").args_borsh(token_code).gas(Gas::from_tgas(300)).transact().await?)?;
-    let ex =
-        install_code(&e.worker, EX, &pinned(EX, Some("4jqrRK3fLRFuTyxruNFe4teQSGtahTdx3jo1GSSGTaos")).await?)
-            .await?;
+    publish_global(&gd, &token_code).await?;
+    let ex = install_code(&e.worker, EX, &pinned(EX, Some(KELYTRA_EXCHANGE_HASH)).await?).await?;
     let admin = keyed(&e, "kelytradevs.near").await?;
     ok(admin
         .call(e.wrap.id(), "storage_deposit")

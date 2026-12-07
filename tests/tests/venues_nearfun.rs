@@ -104,12 +104,131 @@ async fn nearfun_buy_sell() -> Result<()> {
     let r = okr(r)?;
     assert_eq!(e.ft(&tok, &t.id).await?, 0);
     let fee = e.near(e.fees.id()).await? - fees1;
-    // no reported amount: fee = 1% x min(arrived, min_out) = 1% x min_out when the payout arrived
-    assert_eq!(fee, bps(min_out), "sell fee exact");
+    // no reported amount: fee = 1% x min(arrived - the gas allowance, min_out) (X-19): within
+    // 1% x [min_out - GAS_ALLOWANCE, min_out] when the payout arrived before the settle
+    assert_near_out_fee(fee, min_out, "nearfun sell");
     let n1 = e.near(&t.id).await?;
     println!("native delta {} (quote {}), fee {fee}", n1 as i128 - n0 as i128, u(&qs["amount_out"]));
     assert!(n1 + fee + NEAR / 100 > n0 + u(&qs["amount_out"]), "native payout arrived");
     assert_eq!(u(&VEnv::settled(&r).expect("settled")["fee"]), fee);
+    Ok(())
+}
+
+/// C70-40: a curve buy (`near_in`: `f` of what the curve used) and a curve sell (`near_out`: `f` of the NEAR measured,
+/// capped at min_out) charge the builder by our fee's rule, in `on_curve_settled` (every curve venue's settle).
+#[tokio::test]
+async fn c70_40_curve_buy_and_sell_pay_the_builder() -> Result<()> {
+    let e = venv().await?;
+    let tok = nearfun(&e).await?;
+    let t = e.ta("nfb", 20 * NEAR, (5 * NEAR, 20 * NEAR), vec![dex()]).await?;
+    let p = e.approved_builder(&t, "partner", 1_000).await?;
+    let amount = NEAR;
+    let q: Value =
+        e.worker.view(&tok, "quote_buy").args_json(json!({"near_in": amount.to_string()})).await?.json()?;
+    let storage: Value = e.worker.view(&tok, "storage_balance_bounds").await?.json()?;
+    let ops = json!([{"StorageDeposit": {"token": tok, "amount": u(&storage["min"]).to_string()}},
+        {"CurveBuy": {"venue": tok, "amount": amount.to_string(), "min_out": (u(&q["amount_out"]) * 99 / 100).to_string(),
+        "gas": (100 * TGAS).to_string()}}]);
+    let (p0, f0) = (e.near(p.id()).await?, e.near(e.fees.id()).await?);
+    let r = okr(e.exec_b(&t, ops, "nb1", 2 * NEAR, &p, 1_000).await?)?;
+    let s = VEnv::settled(&r).expect("settled");
+    // ours is 1% here too (the venue tests' fee), so the two charges are equal, by the same rule on the same base
+    let paid = e.near(p.id()).await? - p0;
+    assert_eq!(paid, e.near(e.fees.id()).await? - f0, "the same rule as ours");
+    assert_eq!(u(&s["builder_fee"]), paid);
+    assert!(paid > 0 && paid <= bps(amount));
+    settle_gas_row("curve buy near_in (on_curve_settled)", &r, "settled", 11.0, 2);
+    let got = e.ft(&tok, &t.id).await?;
+    let qs: Value =
+        e.worker.view(&tok, "quote_sell").args_json(json!({"tokens_in": got.to_string()})).await?.json()?;
+    let min_out = u(&qs["amount_out"]) * 99 / 100;
+    let (p1, f1) = (e.near(p.id()).await?, e.near(e.fees.id()).await?);
+    let ops = json!([{"CurveSell": {"venue": tok, "amount": got.to_string(), "min_out": min_out.to_string(),
+        "gas": (100 * TGAS).to_string()}}]);
+    let r = okr(e.exec_b(&t, ops, "ns1", NEAR, &p, 1_000).await?)?;
+    let paid = e.near(p.id()).await? - p1;
+    assert_eq!(paid, e.near(e.fees.id()).await? - f1, "the same rule as ours");
+    assert_near_out_fee(paid, min_out, "the builder's nearfun sell");
+    settle_gas_row("curve sell near_out (on_curve_settled)", &r, "settled", 11.0, 2);
+    Ok(())
+}
+
+/// Card queue-contract, the gas-fit pass (the 30% rule at the ceiling): the builder's curve buy and sell above
+/// (`on_curve_settled`, venues/settle.rs, budget GAS_CALLBACK + GAS_BUILDER) at 1,024 stored orders (copies of an
+/// order with a builder and a 256 B trigger (the default max_trigger_meta)) and 256 seen ids of 64 B. A `GASFIT` row each
+/// (tests/src/lib.rs `ceiling::row`); each is held to the gas it was given.
+#[tokio::test]
+async fn gas_fit_curve_settles_at_the_ceiling() -> Result<()> {
+    let e = venv().await?;
+    let tok = nearfun(&e).await?;
+    // an allowlisted account to name in the template order (orders never name a curve)
+    let fake = sub(&e.root, "fakedex", NEAR).await?;
+    let t = e
+        .ta(
+            "nfc",
+            60 * NEAR,
+            (5 * NEAR, 20 * NEAR),
+            vec![dex(), json!({"id": fake.id(), "kind": "RheaClassic"})],
+        )
+        .await?;
+    let p = e.approved_builder(&t, "partner", 1_000).await?;
+    let far = e.worker.view_block().await?.timestamp() + 30 * 3_600_000_000_000;
+    let r = t
+        .device
+        .call(&t.id, "place_order")
+        .args_json(
+            json!({"token_in": e.wrap.id(), "token_out": tok, "amount_in": NEAR.to_string(), "min_out": "1",
+            "trigger_meta": "x".repeat(256), "expires_at_ns": far.to_string(), "dexes": [fake.id()],
+            "builder": {"b": p.id(), "f": 1_000}}),
+        )
+        .gas(Gas::from_tgas(50))
+        .transact()
+        .await?;
+    let tpl: u64 = okr(r)?.json::<String>()?.parse()?;
+    ok(e.exec(&t, json!([{"NearDeposit": {"amount": "1000"}}]), "warm", NEAR).await?)?;
+    let state = "1,024 orders + 256 seen + 1 approval";
+    let budget = ceiling::gas_callback() as f64 + 1.0;
+    let row = |what: &str, r: near_workspaces::result::ExecutionFinalResult| {
+        let (w, id, what) = (e.worker.clone(), t.id.clone(), what.to_string());
+        async move {
+            let calls = ceiling::calls_on(&w, &r, &id, &id).await?;
+            let s =
+                calls.iter().find(|c| c.method == "on_curve_settled").unwrap_or_else(|| panic!("{calls:?}"));
+            let m = s.at_2mb(s.settle_transfers());
+            assert!(m.1 <= s.prepaid, "{what}: {:.2} used at 2 MB, given {:.2}", m.1, s.prepaid);
+            anyhow::Ok(ceiling::row(
+                &format!("on_curve_settled ({what}), given {:.2}", s.prepaid),
+                state,
+                m,
+                budget,
+            ))
+        }
+    };
+    let q: Value =
+        e.worker.view(&tok, "quote_buy").args_json(json!({"near_in": NEAR.to_string()})).await?.json()?;
+    let storage: Value = e.worker.view(&tok, "storage_balance_bounds").await?.json()?;
+    let ops = json!([{"StorageDeposit": {"token": tok, "amount": u(&storage["min"]).to_string()}},
+        {"CurveBuy": {"venue": tok, "amount": NEAR.to_string(), "min_out": (u(&q["amount_out"]) * 99 / 100).to_string(),
+        "gas": (100 * TGAS).to_string()}}]);
+    ceiling::orders_full(&e.worker, &t.id, tpl, far).await?;
+    ceiling::seen_full(&e.worker, &t.id).await?;
+    row(
+        "NearFun buy near_in, builder fee",
+        okr(e.exec_b(&t, ops, &"b".repeat(64), 2 * NEAR, &p, 1_000).await?)?,
+    )
+    .await?;
+    let got = e.ft(&tok, &t.id).await?;
+    let qs: Value =
+        e.worker.view(&tok, "quote_sell").args_json(json!({"tokens_in": got.to_string()})).await?.json()?;
+    let ops = json!([{"CurveSell": {"venue": tok, "amount": got.to_string(),
+        "min_out": (u(&qs["amount_out"]) * 99 / 100).to_string(), "gas": (100 * TGAS).to_string()}}]);
+    ceiling::orders_full(&e.worker, &t.id, tpl, far).await?;
+    ceiling::seen_full(&e.worker, &t.id).await?;
+    row(
+        "NearFun sell near_out, fee + builder fee",
+        okr(e.exec_b(&t, ops, &"s".repeat(64), NEAR, &p, 1_000).await?)?,
+    )
+    .await?;
     Ok(())
 }
 

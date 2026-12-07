@@ -25,6 +25,7 @@ fn v147_init_installs_automation_key_through_role_set() {
         public_key: auto_pk(),
         allowance: U128(NEAR),
         weekly_yocto: Some(U128(4 * NEAR)),
+        lanes: None,
     }));
     // in the role set BEFORE its AddKey lands; marked in flight; not stored yet (A1-F2)
     assert_eq!(c.get_relayer_keys(), vec![auto_pk()]);
@@ -49,7 +50,7 @@ fn v147_init_installs_automation_key_through_role_set() {
         Default::default(),
         vec![PromiseResult::Successful(vec![])],
     );
-    c.on_automation_set(auto_pk(), None, Some(true));
+    c.on_automation_set(auto_pk(), None, Some(true), None, None);
     assert_eq!(c.get_automation_key(), Some(auto_pk()));
     assert!(!near_sdk::env::storage_has_key(b"ai"));
 }
@@ -61,6 +62,7 @@ fn v147_init_rejects_small_automation_allowance_and_none_installs_nothing() {
             public_key: auto_pk(),
             allowance: U128(NEAR / 10),
             weekly_yocto: None,
+            lanes: None,
         }));
     });
     assert_eq!(r, "E_ALLOWANCE");
@@ -70,4 +72,31 @@ fn v147_init_rejects_small_automation_allowance_and_none_installs_nothing() {
         .iter()
         .flat_map(|r| r.actions.iter())
         .any(|x| format!("{x:?}").starts_with("AddKey")));
+}
+
+/// v1.7 (WP10, plan §5.12 A1; factory 1.4.0 passes `lanes`): `init` installs a NEP-611 gas key with `lanes` nonce
+/// lanes and no allowance (an allowance under the plain-key minimum is fine for it), through the role set like a
+/// plain key; lanes outside 1..=16 are refused (E_LANES).
+#[test]
+fn v170_init_installs_a_gas_key() {
+    let gas = |lanes| AutomationInit { public_key: auto_pk(), allowance: U128(0), weekly_yocto: None, lanes };
+    let c = init_with(Some(gas(Some(4))));
+    assert_eq!(c.get_relayer_keys(), vec![auto_pk()]);
+    assert!(near_sdk::env::storage_has_key(b"ai"));
+    let adds: Vec<u64> = get_created_receipts()
+        .into_iter()
+        .flat_map(|r| r.actions.into_iter())
+        .filter_map(|x| match x {
+            MockAction::AddGasKeyWithFunctionCall { num_nonces, allowance, .. } => {
+                assert!(allowance.is_none());
+                Some(num_nonces as u64)
+            }
+            MockAction::AddKeyWithFunctionCall { .. } => panic!("a plain key"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(adds, vec![4]);
+    for bad in [0, 17] {
+        assert_eq!(panics(|| drop(init_with(Some(gas(Some(bad)))))), "E_LANES", "{bad}");
+    }
 }

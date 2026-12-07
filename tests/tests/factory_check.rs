@@ -5,6 +5,10 @@
 use integration_tests::*;
 use serde_json::{json, Value};
 
+/// mainnet trade.unrlzd.near = factory 1.3.0 (deploy/contracts/mainnet.expected.json `factory_code_hash`), the code the
+/// script checks until 1.4.0 is live: its 24 h code timelock and its pending proposals.
+const FACTORY_130_HASH: &str = "4Ui31XRhDrQQafyETqbhcbxTPkCdx6e4UT7ntrSpaMnC";
+
 fn check(rpc: &str, args: &[&str], env_admin: Option<&str>) -> (bool, String) {
     // NT_CHECK_FACTORY: another copy of the script (red run against an older commit)
     let script = std::env::var("NT_CHECK_FACTORY")
@@ -185,11 +189,14 @@ async fn v145_factory_check_script_fails_closed() -> anyhow::Result<()> {
         .await?)?;
     let (oka, o) = check(&rpc, &[&f, &signed, &h], None);
     assert!(!oka && o.contains("pending admin"), "{o}");
-    // a 24 h timelock factory with a pending proposal, and 1.3.0 venue kinds in its allowlist
+    // the live 1.3.0 code (mainnet until 1.4.0 is in): a 24 h timelock factory with a pending proposal, and 1.3.0
+    // venue kinds in its allowlist (1.4.0 has no timelock: `code_timelock_ns` "0" is the positive case above)
+    let factory_130 = mainnet_code("trade.unrlzd.near").await?;
+    assert_eq!(code_hash(&factory_130), FACTORY_130_HASH, "not the pinned mainnet factory 1.3.0");
     let venues = json!([{"id": env.rhea.id(), "kind": "RheaClassic"}, {"id": env.dcl.id(), "kind": "RheaDcl"},
         {"id": "aidols.test.near", "kind": {"AidolsCurve": "Near"}}, {"id": "nearfun.test.near", "kind": {"TokenCurve": "NearFun"}},
         {"id": "kel.test.near", "kind": "Kelytra"}]);
-    let f5 = sub(&env.root, "tt5", 50 * NEAR).await?.deploy(&out("factory")).await?.into_result()?;
+    let f5 = sub(&env.root, "tt5", 50 * NEAR).await?.deploy(&factory_130).await?.into_result()?;
     ok(f5
         .call("new")
         .args_json(json!({"admin": env.admin.id(), "code_hash": h,
@@ -198,6 +205,7 @@ async fn v145_factory_check_script_fails_closed() -> anyhow::Result<()> {
         .await?)?;
     let mut e5 = with("dex_allowlist", venues.clone());
     e5["code_timelock_ns"] = json!("86400000000000");
+    e5["factory_code_hash"] = json!(FACTORY_130_HASH);
     let v5 = write(&dir, "v5.json", &e5);
     let (ok5, o) = check(&rpc, &[f5.id().as_str(), &v5, &h], None);
     assert!(ok5, "1.3.0 venue kinds, 24 h timelock: {o}");

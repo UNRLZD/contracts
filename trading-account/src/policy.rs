@@ -8,8 +8,16 @@ pub const MAX_EXPIRY_AHEAD_NS: u64 = 120 * NS_PER_SEC;
 pub const DAY_NS: u64 = 86_400 * NS_PER_SEC;
 pub const MAX_ORDER_ID_LEN: usize = 64;
 pub const MAX_SEEN_ORDERS: usize = 256;
+/// Ops per execute. v1.7 (C70-85): an execute's required output deposits (lib.rs `run`, at most 2) aren't counted.
 pub const MAX_OPS: usize = 4;
-pub const GAS_OVERHEAD: u64 = 15_000_000_000_000; // 15 TGas kept for execute itself
+/// What `execute` (and `execute_order`) keeps for itself: the ops' gas must fit the prepaid gas less this
+/// (`check_gas`). Card queue-contract WP5b Q-E (the config design's rule: a budget below 2x its measured burn is
+/// raised, docs/contracts/ta-170-config-pages.md:508-509): 15 -> 19 TGas -> 28 (W24, 13.761 TGas); Phase 3 final
+/// re-pin after WASM/JSON slimming (WP9 + C70-52 + C70-41 + C70-50 + C70-42): 28 -> 26, ceil(2 x the worst no-close
+/// door, `1Click funding execute, 63 listed` at 12.770 TGas at 2.0 MB loading, tests/tests/v170_wp5b_rows.rs
+/// `wp5b_entry_gas_overhead_at_max_inputs`); the full-index funding `execute` with its room's close, 16.426, fits
+/// within it. 1.6.0 accounts keep 15 (@nt/facts TaChainGas.executeOverhead, contracts/ta-chain-gas.json).
+pub const GAS_OVERHEAD: u64 = 26_000_000_000_000;
 pub const RESERVE: u128 = 50_000_000_000_000_000_000_000; // 0.05 NEAR
 pub const MAX_STORAGE_DEPOSIT: u128 = 12_500_000_000_000_000_000_000; // 0.0125 NEAR
 pub const MAX_FEE_BPS: u16 = 100;
@@ -30,7 +38,7 @@ pub struct SeenOrders(pub Vec<(String, u64)>);
 
 impl SeenOrders {
     pub fn insert(&mut self, id: String, expires_at_ns: u64, now: u64) -> Result<(), &'static str> {
-        if id.is_empty() || id.len() > MAX_ORDER_ID_LEN {
+        if id.is_empty() || id.len() > MAX_ORDER_ID_LEN || id.chars().any(char::is_control) {
             return Err("E_BAD_ORDER_ID");
         }
         if self.0.iter().any(|(k, e)| k == &id && *e >= now) {

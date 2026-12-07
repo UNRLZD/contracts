@@ -166,7 +166,7 @@ async fn v149_delegated_relayer_fire_refused() -> anyhow::Result<()> {
         .await?)?;
     let amount = 2 * NEAR;
     let id = place_buy(&env, &u, amount).await?;
-    let args = json!({"order_id": id, "ops": env.buy_ops(amount, 1, true)});
+    let args = json!({"order_id": id, "ops": env.buy_ops(amount, 1, true), "revision": "0"});
     let r =
         auto.call(&u.account, "execute_order").args_json(&args).gas(Gas::from_tgas(250)).transact().await?;
     fails_with(&r, "E_RELAYER_WEEKLY");
@@ -203,11 +203,18 @@ async fn v149_delegated_relayer_fire_refused() -> anyhow::Result<()> {
     // the premise of the fix: no key on the account can be the OUTER signer of a Delegate (all are
     // function-call keys; a Delegate action needs a full-access key), so signer == self never
     // holds for a delegated call
-    let err = delegate(&env, &u.account, &ak, &u.device, "execute_order", json!({"order_id": id, "ops": []}))
-        .await
-        .err()
-        .map(|e| e.to_string())
-        .expect("a device key signed a Delegate transaction");
+    let err = delegate(
+        &env,
+        &u.account,
+        &ak,
+        &u.device,
+        "execute_order",
+        json!({"order_id": id, "ops": [], "revision": "0"}),
+    )
+    .await
+    .err()
+    .map(|e| e.to_string())
+    .expect("a device key signed a Delegate transaction");
     println!("device key as outer signer: {err}");
     assert!(err.contains("RequiresFullAccess"), "{err}");
     Ok(())
@@ -228,7 +235,7 @@ async fn v149_delegated_device_calls_refused() -> anyhow::Result<()> {
             json!({"ops": env.buy_ops(NEAR / 10, 1, true), "client_order_id": "dlg-1",
                 "expires_at_ns": exp.to_string(), "max_in_yocto": NEAR.to_string()}),
         ),
-        ("execute_order", json!({"order_id": id, "ops": env.buy_ops(NEAR / 10, 1, true)})),
+        ("execute_order", json!({"order_id": id, "ops": env.buy_ops(NEAR / 10, 1, true), "revision": "0"})),
         ("withdraw_to_owner", json!({"token": null, "amount": (NEAR / 10).to_string()})),
         (
             "place_order",
@@ -275,7 +282,7 @@ async fn v149_self_signed_device_and_relayer_work() -> anyhow::Result<()> {
     let id = place_buy(&env, &u, NEAR / 10).await?;
     let r = auto
         .call(&u.account, "execute_order")
-        .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 10, 1, false)}))
+        .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 10, 1, true), "revision": "0"}))
         .gas(Gas::from_tgas(250))
         .transact()
         .await?;
@@ -285,7 +292,7 @@ async fn v149_self_signed_device_and_relayer_work() -> anyhow::Result<()> {
     let r = u
         .device
         .call(&u.account, "execute_order")
-        .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 10, 1, false)}))
+        .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 10, 1, false), "revision": "0"}))
         .gas(Gas::from_tgas(250))
         .transact()
         .await?;

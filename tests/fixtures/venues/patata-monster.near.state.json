@@ -1,0 +1,46 @@
+{
+"account_id": "patata-monster.near",
+"block_height": 219002217,
+"block_hash": "B8sz7nwUQX9zrWd43Mp5bhno7MHA9XSZeskTpAaopCqb",
+"storage_usage": 307469,
+"rpc": "https://free.rpc.fastnear.com",
+"refresh": "python3 contracts/scripts/state_snapshot.py --all",
+"values": [
+{
+"key": "ABgAAABkYXZlLnBhdGF0YS1tb25zdGVyLm5lYXI=",
+"value": "/P///wHfWQu3gtpa3AkAAAAAAHAufDYIDUznVC8AAAABAA=="
+},
+{
+"key": "ABgAAABsb29wLnBhdGF0YS1tb25zdGVyLm5lYXI=",
+"value": "n9HssPqh3U3nrKreRTEAAP///0W17oNC+zvmeAkAAAAAAQ=="
+},
+{
+"key": "ABgAAABwb29wLnBhdGF0YS1tb25zdGVyLm5lYXI=",
+"value": "rxe5McbEsWvGNg3VdjAAAMj2gXU/dh7+4lRdoQkAAAAAAQ=="
+},
+{
+"key": "ABgAAABzaGl0LnBhdGF0YS1tb25zdGVyLm5lYXI=",
+"value": "PrADNsMRlaYhJK54PTEAAAAAALrTLmySGdODegkAAAAAAQ=="
+},
+{
+"key": "ABkAAABtb3VzZS5wYXRhdGEtbW9uc3Rlci5uZWFy",
+"value": "/P///wHfWQu3gtpa3AkAAAAAAHAufDYIDUznVC8AAAABAA=="
+},
+{
+"key": "ABkAAABwZ2FuZy5wYXRhdGEtbW9uc3Rlci5uZWFy",
+"value": "+////wHfWQu3gtpa3AkAAAAAAHAufDYIDUznVC8AAAABAA=="
+},
+{
+"key": "ABoAAABsb29wZXIucGF0YXRhLW1vbnN0ZXIubmVhcg==",
+"value": "AAAAAApbwTiTjUTGTTEAAAAAALBvstc0nHVhdwkAAAAAAQ=="
+},
+{
+"key": "ABoAAABzaGxlcGEucGF0YXRhLW1vbnN0ZXIubmVhcg==",
+"value": "FWOnuxf05KPj2rKpOTEAAA5uTpjgJRZp9I8/ewkAAAAAAQ=="
+},
+{
+"key": "U1RBVEU=",
+"value": "FwAAAHRyZWFzdXJ5LmoxLXJhY2luZy5uZWFyAAAAAApbwTiTjUTGTTEAAAAAAAAC31kLt4LaWtwJAAABAAAAAAEAAAABAQAAAAIBAAAAAwEAAAAAAAAA"
+}
+]
+}

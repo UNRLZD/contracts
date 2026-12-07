@@ -27,7 +27,7 @@ pub const MAX_PAYLOAD_LEN: usize = 4_096;
 pub const MAX_CLIENT_DATA_LEN: usize = 1_024;
 /// A signed owner payload lives at most this long (deadline and nonce deadline, spec §2.2/§2.3).
 pub const OWNER_PAYLOAD_TTL_NS: u64 = 15 * 60 * 1_000_000_000;
-/// Live used nonces a trading account keeps (spec §4.1).
+/// Used nonces a trading account keeps (spec §4.1); 1.1.0 (M5): a 33rd evicts, see [`NonceStore`].
 pub const MAX_OWNER_NONCES: usize = 32;
 /// Auth (backup) keys per trading account (spec §4.4).
 pub const MAX_AUTH_KEYS: usize = 4;
@@ -45,15 +45,65 @@ pub const E_DEADLINE: &str = "E_DEADLINE";
 pub const E_NONCE_SALT: &str = "E_NONCE_SALT";
 pub const E_NONCE_DEADLINE: &str = "E_NONCE_DEADLINE";
 pub const E_NONCE_USED: &str = "E_NONCE_USED";
-pub const E_NONCES_FULL: &str = "E_NONCES_FULL";
 pub const E_KEY_FORMAT: &str = "E_KEY_FORMAT";
+pub const E_HYBRID_REQUIRED: &str = "E_HYBRID_REQUIRED";
+
+/// FIPS-204 ML-DSA-65 raw public key byte length (NEP-645 / nearcore Protocol 87+).
+pub const ML_DSA_65_PK_LEN: usize = 1_952;
+/// FIPS-204 ML-DSA-65 raw signature byte length (NEP-645 / nearcore Protocol 87+).
+pub const ML_DSA_65_SIG_LEN: usize = 3_309;
+/// NEP-645 domain tag for `ml-dsa-65-hash:<bs58(32)>` (`near-crypto/src/hash_domain.rs:15`).
+pub const ML_DSA_65_HASH_DOMAIN: &[u8] = b"near:ml-dsa-65-pubkey-hash:v1";
+/// Domain-separation prefix for pure `ml_dsa_65` owner payloads.
+pub const ML_DSA_65_MSG_DOMAIN: &[u8] = b"unrlzd:ml-dsa-65:v1\n";
+/// Domain-separation prefix for `hybrid` ML-DSA-65 co-signatures.
+pub const HYBRID_ML_DSA_65_MSG_DOMAIN: &[u8] = b"unrlzd:hybrid-ml-dsa-65:v1\n";
+/// Exact padded standard base64 length of 1,952 raw bytes (`4 * ceil(1952 / 3)`).
+const ML_DSA_65_PK_B64_LEN: usize = 2_604;
+/// Exact padded standard base64 length of 3,309 raw bytes (`4 * (3309 / 3)`).
+const ML_DSA_65_SIG_B64_LEN: usize = 4_412;
+
+/// NEP-645 on-trie handle hash: `SHA3-256(b"near:ml-dsa-65-pubkey-hash:v1" || raw_1952_byte_pk)`.
+pub fn ml_dsa_65_hash(pk: &[u8; ML_DSA_65_PK_LEN]) -> [u8; 32] {
+    let mut preimage = Vec::with_capacity(ML_DSA_65_HASH_DOMAIN.len() + ML_DSA_65_PK_LEN);
+    preimage.extend_from_slice(ML_DSA_65_HASH_DOMAIN);
+    preimage.extend_from_slice(pk);
+    env::sha3_256(&preimage)
+}
+
+/// Canonical string encoding of a 32-byte NEP-645 ML-DSA-65 handle: `"ml-dsa-65-hash:<bs58(32)>"`.
+pub fn ml_dsa_65_hash_str(h: &[u8; 32]) -> String {
+    format!("ml-dsa-65-hash:{}", near_sdk::bs58::encode(h).into_string())
+}
+
+/// Parses `"ml-dsa-65-hash:<bs58(32)>"`, rejecting the all-zero digest.
+pub fn parse_ml_dsa_65_hash(s: &str) -> Option<[u8; 32]> {
+    let h = s.strip_prefix("ml-dsa-65-hash:").and_then(b58::<32>)?;
+    (h != [0u8; 32]).then_some(h)
+}
+
+/// Decodes a 1,952-byte ML-DSA-65 public key from standard base64 with strict pre-allocation bounds.
+pub fn decode_ml_dsa_65_pk(s: &str) -> Option<[u8; ML_DSA_65_PK_LEN]> {
+    if s.len() > ML_DSA_65_PK_B64_LEN {
+        return None;
+    }
+    STANDARD.decode(s).ok()?.try_into().ok()
+}
+
+/// Decodes a 3,309-byte ML-DSA-65 signature from standard base64 with strict pre-allocation bounds.
+pub fn decode_ml_dsa_65_sig(s: &str) -> Option<[u8; ML_DSA_65_SIG_LEN]> {
+    if s.len() > ML_DSA_65_SIG_B64_LEN {
+        return None;
+    }
+    STANDARD.decode(s).ok()?.try_into().ok()
+}
 
 // ---------------------------------------------------------------- envelope (spec §2.1)
 
 /// near/intents `MultiPayload` restricted to the four arms we accept. Unknown fields and unknown
-/// `standard`s are refused by serde.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(crate = "near_sdk::serde", tag = "standard", rename_all = "snake_case", deny_unknown_fields)]
+/// `standard`s are refused by our custom `Deserialize`.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(crate = "near_sdk::serde", tag = "standard", rename_all = "snake_case")]
 pub enum MultiPayload {
     Erc191 {
         payload: String,
@@ -81,6 +131,23 @@ pub enum MultiPayload {
         /// base64url, no padding
         authenticator_data: String,
     },
+    /// Pure post-quantum FIPS-204 ML-DSA-65 arm (base64 raw 1,952 B pk & 3,309 B sig).
+    #[serde(rename = "ml_dsa_65")]
+    MlDsa65 {
+        payload: String,
+        /// standard base64 of raw 1,952-byte ML-DSA-65 public key
+        public_key: String,
+        /// standard base64 of raw 3,309-byte ML-DSA-65 signature
+        signature: String,
+    },
+    /// Compact hybrid arm: classical arm AND FIPS-204 ML-DSA-65 co-signature over the same body.
+    Hybrid {
+        classical: Box<MultiPayload>,
+        /// standard base64 of raw 1,952-byte ML-DSA-65 public key
+        pq_public_key: String,
+        /// standard base64 of raw 3,309-byte ML-DSA-65 signature
+        pq_signature: String,
+    },
 }
 
 /// NEP-413 payload as intents serialises it (`callbackUrl`, camelCase).
@@ -95,6 +162,339 @@ pub struct Nep413Payload {
     pub callback_url: Option<String>,
 }
 
+const MP_FIELDS: &[&str] = &[
+    "standard",
+    "payload",
+    "public_key",
+    "signature",
+    "client_data_json",
+    "authenticator_data",
+    "classical",
+    "pq_public_key",
+    "pq_signature",
+];
+const MP_STANDARDS: &[&str] = &["erc191", "raw_ed25519", "nep413", "webauthn", "ml_dsa_65", "hybrid"];
+
+impl<'de> Deserialize<'de> for Standard {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use near_sdk::serde::de::{self, Visitor};
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = Standard;
+            fn expecting(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                f.write_str("MultiPayload standard")
+            }
+            fn visit_str<E: de::Error>(self, s: &str) -> Result<Standard, E> {
+                match s {
+                    "erc191" => Ok(Standard::Erc191),
+                    "raw_ed25519" => Ok(Standard::RawEd25519),
+                    "nep413" => Ok(Standard::Nep413),
+                    "webauthn" => Ok(Standard::WebAuthn),
+                    "ml_dsa_65" => Ok(Standard::MlDsa65),
+                    "hybrid" => Ok(Standard::Hybrid),
+                    _ => Err(de::Error::unknown_variant(s, MP_STANDARDS)),
+                }
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
+/// Custom visitor eliminates `#[serde(tag = "standard")]` buffering (`serde::__private::de::Content`).
+impl<'de> Deserialize<'de> for MultiPayload {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        deserialize_mp(d, 0)
+    }
+}
+
+fn deserialize_mp<'de, D: Deserializer<'de>>(d: D, depth: u8) -> Result<MultiPayload, D::Error> {
+    use near_sdk::serde::de::{self, value::MapAccessDeserializer, DeserializeSeed, MapAccess, Visitor};
+
+    enum Field {
+        Standard,
+        Payload,
+        PublicKey,
+        Signature,
+        ClientDataJson,
+        AuthenticatorData,
+        Classical,
+        PqPublicKey,
+        PqSignature,
+    }
+    impl<'de> Deserialize<'de> for Field {
+        fn deserialize<D2: Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+            struct V;
+            impl Visitor<'_> for V {
+                type Value = Field;
+                fn expecting(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                    f.write_str("MultiPayload field")
+                }
+                fn visit_str<E: de::Error>(self, s: &str) -> Result<Field, E> {
+                    match s {
+                        "standard" => Ok(Field::Standard),
+                        "payload" => Ok(Field::Payload),
+                        "public_key" => Ok(Field::PublicKey),
+                        "signature" => Ok(Field::Signature),
+                        "client_data_json" => Ok(Field::ClientDataJson),
+                        "authenticator_data" => Ok(Field::AuthenticatorData),
+                        "classical" => Ok(Field::Classical),
+                        "pq_public_key" => Ok(Field::PqPublicKey),
+                        "pq_signature" => Ok(Field::PqSignature),
+                        _ => Err(de::Error::unknown_field(s, MP_FIELDS)),
+                    }
+                }
+            }
+            d.deserialize_identifier(V)
+        }
+    }
+
+    enum RawPayload {
+        Str(String),
+        Nep413(Nep413Payload),
+    }
+    impl<'de> Deserialize<'de> for RawPayload {
+        fn deserialize<D2: Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = RawPayload;
+                fn expecting(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                    f.write_str("string or nep413 payload")
+                }
+                fn visit_str<E: de::Error>(self, s: &str) -> Result<RawPayload, E> {
+                    Ok(RawPayload::Str(s.to_owned()))
+                }
+                fn visit_string<E: de::Error>(self, s: String) -> Result<RawPayload, E> {
+                    Ok(RawPayload::Str(s))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<RawPayload, A::Error> {
+                    Nep413Payload::deserialize(MapAccessDeserializer::new(map)).map(RawPayload::Nep413)
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+
+    struct MpSeed(u8);
+    impl<'de> DeserializeSeed<'de> for MpSeed {
+        type Value = MultiPayload;
+        fn deserialize<D2: Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            deserialize_mp(d, self.0)
+        }
+    }
+
+    struct MpVisitor(u8);
+    impl<'de> Visitor<'de> for MpVisitor {
+        type Value = MultiPayload;
+        fn expecting(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+            f.write_str("MultiPayload object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<MultiPayload, A::Error> {
+            let mut standard: Option<Standard> = None;
+            let mut payload: Option<RawPayload> = None;
+            let mut public_key: Option<String> = None;
+            let mut signature: Option<String> = None;
+            let mut client_data_json: Option<String> = None;
+            let mut authenticator_data: Option<String> = None;
+            let mut classical: Option<Box<MultiPayload>> = None;
+            let mut pq_public_key: Option<String> = None;
+            let mut pq_signature: Option<String> = None;
+
+            fn take_str<'de, A: MapAccess<'de>>(
+                slot: &mut Option<String>,
+                name: &'static str,
+                map: &mut A,
+            ) -> Result<(), A::Error> {
+                if slot.is_some() {
+                    return Err(de::Error::duplicate_field(name));
+                }
+                *slot = Some(map.next_value()?);
+                Ok(())
+            }
+
+            while let Some(key) = map.next_key::<Field>()? {
+                match key {
+                    Field::Standard => {
+                        if standard.is_some() {
+                            return Err(de::Error::duplicate_field("standard"));
+                        }
+                        standard = Some(map.next_value()?);
+                    }
+                    Field::Payload => {
+                        if payload.is_some() {
+                            return Err(de::Error::duplicate_field("payload"));
+                        }
+                        payload = Some(map.next_value()?);
+                    }
+                    Field::PublicKey => take_str(&mut public_key, "public_key", &mut map)?,
+                    Field::Signature => take_str(&mut signature, "signature", &mut map)?,
+                    Field::ClientDataJson => take_str(&mut client_data_json, "client_data_json", &mut map)?,
+                    Field::AuthenticatorData => {
+                        take_str(&mut authenticator_data, "authenticator_data", &mut map)?
+                    }
+                    Field::Classical => {
+                        if classical.is_some() {
+                            return Err(de::Error::duplicate_field("classical"));
+                        }
+                        // Cap nesting depth during deserialization to prevent recursive JSON DoS;
+                        // depth 1 (`Hybrid { classical: Hybrid/MlDsa65 }`) still deserializes so
+                        // `parse_ops`/`verify_sig` returns clean `E_PAYLOAD`.
+                        if self.0 >= 2 {
+                            return Err(de::Error::custom(E_PAYLOAD));
+                        }
+                        classical = Some(Box::new(map.next_value_seed(MpSeed(self.0 + 1))?));
+                    }
+                    Field::PqPublicKey => take_str(&mut pq_public_key, "pq_public_key", &mut map)?,
+                    Field::PqSignature => take_str(&mut pq_signature, "pq_signature", &mut map)?,
+                }
+            }
+
+            let forbid_str = |opt: &Option<String>, name: &'static str, exp: &'static [&'static str]| {
+                if opt.is_some() {
+                    Err(de::Error::unknown_field(name, exp))
+                } else {
+                    Ok(())
+                }
+            };
+            let forbid_classical =
+                |opt: &Option<Box<MultiPayload>>, exp: &'static [&'static str]| -> Result<(), A::Error> {
+                    if opt.is_some() {
+                        Err(de::Error::unknown_field("classical", exp))
+                    } else {
+                        Ok(())
+                    }
+                };
+            match standard.ok_or_else(|| de::Error::missing_field("standard"))? {
+                Standard::Erc191 => {
+                    const EXP: &[&str] = &["standard", "payload", "signature"];
+                    forbid_str(&public_key, "public_key", EXP)?;
+                    forbid_str(&client_data_json, "client_data_json", EXP)?;
+                    forbid_str(&authenticator_data, "authenticator_data", EXP)?;
+                    forbid_classical(&classical, EXP)?;
+                    forbid_str(&pq_public_key, "pq_public_key", EXP)?;
+                    forbid_str(&pq_signature, "pq_signature", EXP)?;
+                    let Some(RawPayload::Str(payload)) = payload else {
+                        return Err(if payload.is_none() {
+                            de::Error::missing_field("payload")
+                        } else {
+                            de::Error::custom("expected string payload")
+                        });
+                    };
+                    Ok(MultiPayload::Erc191 {
+                        payload,
+                        signature: signature.ok_or_else(|| de::Error::missing_field("signature"))?,
+                    })
+                }
+                Standard::RawEd25519 => {
+                    const EXP: &[&str] = &["standard", "payload", "public_key", "signature"];
+                    forbid_str(&client_data_json, "client_data_json", EXP)?;
+                    forbid_str(&authenticator_data, "authenticator_data", EXP)?;
+                    forbid_classical(&classical, EXP)?;
+                    forbid_str(&pq_public_key, "pq_public_key", EXP)?;
+                    forbid_str(&pq_signature, "pq_signature", EXP)?;
+                    let Some(RawPayload::Str(payload)) = payload else {
+                        return Err(if payload.is_none() {
+                            de::Error::missing_field("payload")
+                        } else {
+                            de::Error::custom("expected string payload")
+                        });
+                    };
+                    Ok(MultiPayload::RawEd25519 {
+                        payload,
+                        public_key: public_key.ok_or_else(|| de::Error::missing_field("public_key"))?,
+                        signature: signature.ok_or_else(|| de::Error::missing_field("signature"))?,
+                    })
+                }
+                Standard::Nep413 => {
+                    const EXP: &[&str] = &["standard", "payload", "public_key", "signature"];
+                    forbid_str(&client_data_json, "client_data_json", EXP)?;
+                    forbid_str(&authenticator_data, "authenticator_data", EXP)?;
+                    forbid_classical(&classical, EXP)?;
+                    forbid_str(&pq_public_key, "pq_public_key", EXP)?;
+                    forbid_str(&pq_signature, "pq_signature", EXP)?;
+                    let Some(RawPayload::Nep413(payload)) = payload else {
+                        return Err(if payload.is_none() {
+                            de::Error::missing_field("payload")
+                        } else {
+                            de::Error::custom("expected nep413 payload")
+                        });
+                    };
+                    Ok(MultiPayload::Nep413 {
+                        payload,
+                        public_key: public_key.ok_or_else(|| de::Error::missing_field("public_key"))?,
+                        signature: signature.ok_or_else(|| de::Error::missing_field("signature"))?,
+                    })
+                }
+                Standard::WebAuthn => {
+                    const EXP: &[&str] = &[
+                        "standard",
+                        "payload",
+                        "public_key",
+                        "signature",
+                        "client_data_json",
+                        "authenticator_data",
+                    ];
+                    forbid_classical(&classical, EXP)?;
+                    forbid_str(&pq_public_key, "pq_public_key", EXP)?;
+                    forbid_str(&pq_signature, "pq_signature", EXP)?;
+                    let Some(RawPayload::Str(payload)) = payload else {
+                        return Err(if payload.is_none() {
+                            de::Error::missing_field("payload")
+                        } else {
+                            de::Error::custom("expected string payload")
+                        });
+                    };
+                    Ok(MultiPayload::WebAuthn {
+                        payload,
+                        public_key: public_key.ok_or_else(|| de::Error::missing_field("public_key"))?,
+                        signature: signature.ok_or_else(|| de::Error::missing_field("signature"))?,
+                        client_data_json: client_data_json
+                            .ok_or_else(|| de::Error::missing_field("client_data_json"))?,
+                        authenticator_data: authenticator_data
+                            .ok_or_else(|| de::Error::missing_field("authenticator_data"))?,
+                    })
+                }
+                Standard::MlDsa65 => {
+                    const EXP: &[&str] = &["standard", "payload", "public_key", "signature"];
+                    forbid_str(&client_data_json, "client_data_json", EXP)?;
+                    forbid_str(&authenticator_data, "authenticator_data", EXP)?;
+                    forbid_classical(&classical, EXP)?;
+                    forbid_str(&pq_public_key, "pq_public_key", EXP)?;
+                    forbid_str(&pq_signature, "pq_signature", EXP)?;
+                    let Some(RawPayload::Str(payload)) = payload else {
+                        return Err(if payload.is_none() {
+                            de::Error::missing_field("payload")
+                        } else {
+                            de::Error::custom("expected string payload")
+                        });
+                    };
+                    Ok(MultiPayload::MlDsa65 {
+                        payload,
+                        public_key: public_key.ok_or_else(|| de::Error::missing_field("public_key"))?,
+                        signature: signature.ok_or_else(|| de::Error::missing_field("signature"))?,
+                    })
+                }
+                Standard::Hybrid => {
+                    const EXP: &[&str] = &["standard", "classical", "pq_public_key", "pq_signature"];
+                    if payload.is_some() {
+                        return Err(de::Error::unknown_field("payload", EXP));
+                    }
+                    forbid_str(&public_key, "public_key", EXP)?;
+                    forbid_str(&signature, "signature", EXP)?;
+                    forbid_str(&client_data_json, "client_data_json", EXP)?;
+                    forbid_str(&authenticator_data, "authenticator_data", EXP)?;
+                    Ok(MultiPayload::Hybrid {
+                        classical: classical.ok_or_else(|| de::Error::missing_field("classical"))?,
+                        pq_public_key: pq_public_key
+                            .ok_or_else(|| de::Error::missing_field("pq_public_key"))?,
+                        pq_signature: pq_signature.ok_or_else(|| de::Error::missing_field("pq_signature"))?,
+                    })
+                }
+            }
+        }
+    }
+    d.deserialize_map(MpVisitor(depth))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Standard {
     Erc191,
@@ -102,6 +502,10 @@ pub enum Standard {
     Nep413,
     /// P-256 or ed25519 (the key says which)
     WebAuthn,
+    /// Pure post-quantum FIPS-204 ML-DSA-65
+    MlDsa65,
+    /// Classical arm AND FIPS-204 ML-DSA-65 co-signature
+    Hybrid,
 }
 
 impl Standard {
@@ -111,6 +515,8 @@ impl Standard {
             Standard::RawEd25519 => "raw_ed25519",
             Standard::Nep413 => "nep413",
             Standard::WebAuthn => "webauthn",
+            Standard::MlDsa65 => "ml_dsa_65",
+            Standard::Hybrid => "hybrid",
         }
     }
 }
@@ -122,23 +528,28 @@ impl MultiPayload {
             MultiPayload::RawEd25519 { .. } => Standard::RawEd25519,
             MultiPayload::Nep413 { .. } => Standard::Nep413,
             MultiPayload::WebAuthn { .. } => Standard::WebAuthn,
+            MultiPayload::MlDsa65 { .. } => Standard::MlDsa65,
+            MultiPayload::Hybrid { .. } => Standard::Hybrid,
         }
     }
 
-    /// The signed body text: `payload`, or `payload.message` for nep413.
+    /// The signed body text: `payload`, or `payload.message` for nep413 (for `Hybrid`, its classical arm's text).
     pub fn text(&self) -> &str {
         match self {
             MultiPayload::Erc191 { payload, .. }
             | MultiPayload::RawEd25519 { payload, .. }
-            | MultiPayload::WebAuthn { payload, .. } => payload,
+            | MultiPayload::WebAuthn { payload, .. }
+            | MultiPayload::MlDsa65 { payload, .. } => payload,
             MultiPayload::Nep413 { payload, .. } => &payload.message,
+            MultiPayload::Hybrid { classical, .. } => classical.text(),
         }
     }
 }
 
 // ---------------------------------------------------------------- keys and owner ids (spec §3)
 
-/// A signing key. Borsh layout is part of the trading account's `ow` record (spec §4.1).
+/// A signing key. Borsh layout is part of the trading account's `ow` / `pa` records (spec §4.1);
+/// new variants MUST be appended to preserve existing Borsh discriminants 0/1/2.
 #[near(serializers = [borsh])]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PublicKey {
@@ -147,12 +558,15 @@ pub enum PublicKey {
     Secp256k1([u8; 64]),
     /// uncompressed X ‖ Y
     P256([u8; 64]),
+    /// NEP-645 SHA3-256 handle of a 1,952-byte ML-DSA-65 public key (`ml-dsa-65-hash:<bs58(32)>`).
+    MlDsa65Hash([u8; 32]),
 }
 
 #[near(serializers = [borsh, json])]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OwnerKind {
-    /// Any NEAR account id that is not key-derived: predecessor path only.
+    /// Any NEAR account id that is not key-derived: the predecessor path, and (TA 1.7.0, X-04) the
+    /// signed path with its auth (backup) keys only (it has no implied key).
     Named,
     /// 64 lowercase hex = hex(pk)
     Ed25519,
@@ -206,40 +620,47 @@ pub fn home_for(standard: Standard) -> Home {
 }
 
 impl PublicKey {
-    /// `ed25519:` + b58(32), `secp256k1:` + b58(64), `p256:` + b58(64). Else `E_KEY_FORMAT`.
+    /// `ed25519:` + b58(32), `secp256k1:` + b58(64), `p256:` + b58(64), each a point of its curve
+    /// (1.1.0, UNR-C-11), or `ml-dsa-65-hash:` + b58(32) (non-zero NEP-645 handle). Else `E_KEY_FORMAT`.
     pub fn parse(s: &str) -> Result<Self, &'static str> {
         if let Some(r) = s.strip_prefix("ed25519:") {
-            b58::<32>(r).map(PublicKey::Ed25519)
+            b58::<32>(r).filter(ed25519_decompresses).map(PublicKey::Ed25519)
         } else if let Some(r) = s.strip_prefix("secp256k1:") {
-            b58::<64>(r).map(PublicKey::Secp256k1)
+            b58::<64>(r).filter(secp256k1_on_curve).map(PublicKey::Secp256k1)
         } else if let Some(r) = s.strip_prefix("p256:") {
             b58::<64>(r).filter(p256_on_curve).map(PublicKey::P256)
         } else {
-            None
+            parse_ml_dsa_65_hash(s).map(PublicKey::MlDsa65Hash)
         }
         .ok_or(E_KEY_FORMAT)
     }
 
-    /// The owner kind this key's curve belongs to.
-    pub fn kind(&self) -> OwnerKind {
+    pub fn is_post_quantum(&self) -> bool {
+        matches!(self, PublicKey::MlDsa65Hash(_))
+    }
+
+    /// Classical owner kind, or `None` for post-quantum keys (which have no implicit classical owner id).
+    pub fn classical_kind(&self) -> Option<OwnerKind> {
         match self {
-            PublicKey::Ed25519(_) => OwnerKind::Ed25519,
-            PublicKey::Secp256k1(_) => OwnerKind::Secp256k1,
-            PublicKey::P256(_) => OwnerKind::P256,
+            PublicKey::Ed25519(_) => Some(OwnerKind::Ed25519),
+            PublicKey::Secp256k1(_) => Some(OwnerKind::Secp256k1),
+            PublicKey::P256(_) => Some(OwnerKind::P256),
+            PublicKey::MlDsa65Hash(_) => None,
         }
     }
 
-    /// The owner id this key implies (the intents implicit account id).
-    pub fn implicit_id(&self) -> String {
+    /// Classical implicit owner id, or `None` for post-quantum keys.
+    pub fn classical_implicit_id(&self) -> Option<String> {
         match self {
-            PublicKey::Ed25519(k) => hex(k),
-            PublicKey::Secp256k1(k) => format!("0x{}", hex(&env::keccak256_array(k)[12..])),
+            PublicKey::Ed25519(k) => Some(hex(k)),
+            PublicKey::Secp256k1(k) => Some(format!("0x{}", hex(&env::keccak256_array(k)[12..]))),
             PublicKey::P256(k) => {
                 let mut m = Vec::with_capacity(68);
                 m.extend_from_slice(b"p256");
                 m.extend_from_slice(k);
-                format!("0x{}", hex(&env::keccak256_array(&m)[12..]))
+                Some(format!("0x{}", hex(&env::keccak256_array(&m)[12..])))
             }
+            PublicKey::MlDsa65Hash(_) => None,
         }
     }
 }
@@ -250,6 +671,7 @@ impl std::fmt::Display for PublicKey {
             PublicKey::Ed25519(k) => ("ed25519", k),
             PublicKey::Secp256k1(k) => ("secp256k1", k),
             PublicKey::P256(k) => ("p256", k),
+            PublicKey::MlDsa65Hash(h) => ("ml-dsa-65-hash", h),
         };
         write!(f, "{p}:{}", near_sdk::bs58::encode(b).into_string())
     }
@@ -341,6 +763,12 @@ body_structs!(IntentsFull, IntentsMsg, intents);
 /// unknown or duplicate keys, nonce not base64 of 32 bytes, nep413 `callbackUrl` present),
 /// `E_DEADLINE` (not strict `YYYY-MM-DDTHH:MM:SS[.f{1,9}]Z`). The signature is NOT checked.
 pub fn parse_ops<T: DeserializeOwned>(mp: &MultiPayload) -> Result<Body<T>, &'static str> {
+    if let MultiPayload::Hybrid { classical, .. } = mp {
+        if matches!(classical.as_ref(), MultiPayload::MlDsa65 { .. } | MultiPayload::Hybrid { .. }) {
+            return Err(E_PAYLOAD);
+        }
+        return parse_ops(classical);
+    }
     check_size(mp)?;
     match mp {
         MultiPayload::Nep413 { payload, .. } => {
@@ -356,6 +784,12 @@ pub fn parse_ops<T: DeserializeOwned>(mp: &MultiPayload) -> Result<Body<T>, &'st
 
 /// As [`parse_ops`] for an intents.near payload (`intents` instead of `ops`), used by the factory.
 pub fn parse_intents<T: DeserializeOwned>(mp: &MultiPayload) -> Result<Body<T>, &'static str> {
+    if let MultiPayload::Hybrid { classical, .. } = mp {
+        if matches!(classical.as_ref(), MultiPayload::MlDsa65 { .. } | MultiPayload::Hybrid { .. }) {
+            return Err(E_PAYLOAD);
+        }
+        return parse_intents(classical);
+    }
     check_size(mp)?;
     match mp {
         MultiPayload::Nep413 { payload, .. } => {
@@ -377,7 +811,7 @@ fn check_size(mp: &MultiPayload) -> Result<(), &'static str> {
 }
 
 fn json<T: DeserializeOwned>(s: &str) -> Result<T, &'static str> {
-    serde_json::from_str(s).map_err(|_| E_PAYLOAD)
+    serde_json::from_slice(s.as_bytes()).map_err(|_| E_PAYLOAD)
 }
 
 fn full_body<T>(
@@ -414,11 +848,98 @@ fn nonce32(s: &str) -> Result<[u8; 32], &'static str> {
 
 // ---------------------------------------------------------------- signatures (spec §2.1)
 
-/// Verifies the signature of `mp` and returns the signing key. Errors: `E_SIG` (bad encoding,
-/// v ∉ {0,1}, failed verification, secp256k1 high-s via the host malleability flag), `E_HIGH_S`
-/// (P-256 s > n/2), `E_WEBAUTHN` (authenticator data / client data rules). Does not look at the
-/// body (see [`parse_ops`]).
+/// Result of verifying a `MultiPayload`: primary signing key (`key`), plus the ML-DSA-65 handle
+/// (`pq_key`) when verified under `MultiPayload::Hybrid`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedSig {
+    pub key: PublicKey,
+    pub pq_key: Option<PublicKey>,
+}
+
+/// Exact domain-separated message signed by the ML-DSA-65 key inside a `Hybrid` payload.
+/// For `Erc191`/`RawEd25519`/`WebAuthn`, `classical.text()` already contains `verifying_contract`
+/// and `nonce`; for `Nep413`, `recipient` and `nonce` live outside `payload.message`, so they are
+/// bound explicitly here to prevent quantum replay/retargeting if classical Ed25519 is ever broken.
+pub fn hybrid_pq_message(classical: &MultiPayload) -> Result<Vec<u8>, &'static str> {
+    match classical {
+        MultiPayload::Erc191 { payload, .. }
+        | MultiPayload::RawEd25519 { payload, .. }
+        | MultiPayload::WebAuthn { payload, .. } => {
+            let mut m = Vec::with_capacity(HYBRID_ML_DSA_65_MSG_DOMAIN.len() + payload.len());
+            m.extend_from_slice(HYBRID_ML_DSA_65_MSG_DOMAIN);
+            m.extend_from_slice(payload.as_bytes());
+            Ok(m)
+        }
+        MultiPayload::Nep413 { payload, .. } => {
+            if payload.callback_url.is_some() || payload.recipient.contains('\n') {
+                return Err(E_PAYLOAD);
+            }
+            let mut m = Vec::with_capacity(
+                HYBRID_ML_DSA_65_MSG_DOMAIN.len()
+                    + 7
+                    + 12
+                    + payload.recipient.len()
+                    + payload.nonce.len()
+                    + payload.message.len(),
+            );
+            m.extend_from_slice(HYBRID_ML_DSA_65_MSG_DOMAIN);
+            m.extend_from_slice(b"nep413\n");
+            for field in [&payload.recipient, &payload.nonce, &payload.message] {
+                m.extend_from_slice(&(field.len() as u32).to_le_bytes());
+                m.extend_from_slice(field.as_bytes());
+            }
+            Ok(m)
+        }
+        MultiPayload::MlDsa65 { .. } | MultiPayload::Hybrid { .. } => Err(E_PAYLOAD),
+    }
+}
+
+/// Verifies `mp` (classical, pure `MlDsa65`, or `Hybrid`), returning both classical and PQ keys when hybrid.
+pub fn verify_sig(mp: &MultiPayload) -> Result<VerifiedSig, &'static str> {
+    match mp {
+        MultiPayload::MlDsa65 { payload, public_key, signature } => {
+            if payload.len() > MAX_PAYLOAD_LEN {
+                return Err(E_PAYLOAD_SIZE);
+            }
+            let pk = decode_ml_dsa_65_pk(public_key).ok_or(E_SIG)?;
+            let sig = decode_ml_dsa_65_sig(signature).ok_or(E_SIG)?;
+            let mut msg = Vec::with_capacity(ML_DSA_65_MSG_DOMAIN.len() + payload.len());
+            msg.extend_from_slice(ML_DSA_65_MSG_DOMAIN);
+            msg.extend_from_slice(payload.as_bytes());
+            if !env::ml_dsa_verify(&sig, &msg, &pk) {
+                return Err(E_SIG);
+            }
+            Ok(VerifiedSig { key: PublicKey::MlDsa65Hash(ml_dsa_65_hash(&pk)), pq_key: None })
+        }
+        MultiPayload::Hybrid { classical, pq_public_key, pq_signature } => {
+            if matches!(classical.as_ref(), MultiPayload::MlDsa65 { .. } | MultiPayload::Hybrid { .. }) {
+                return Err(E_PAYLOAD);
+            }
+            if classical.text().len() > MAX_PAYLOAD_LEN {
+                return Err(E_PAYLOAD_SIZE);
+            }
+            let classical_key = verify_classical(classical)?;
+            let pq_pk = decode_ml_dsa_65_pk(pq_public_key).ok_or(E_SIG)?;
+            let pq_sig = decode_ml_dsa_65_sig(pq_signature).ok_or(E_SIG)?;
+            let pq_msg = hybrid_pq_message(classical)?;
+            if !env::ml_dsa_verify(&pq_sig, &pq_msg, &pq_pk) {
+                return Err(E_SIG);
+            }
+            Ok(VerifiedSig {
+                key: classical_key,
+                pq_key: Some(PublicKey::MlDsa65Hash(ml_dsa_65_hash(&pq_pk))),
+            })
+        }
+        other => Ok(VerifiedSig { key: verify_classical(other)?, pq_key: None }),
+    }
+}
+
+/// Verifies the signature of `mp` and returns the primary signing key (`key` of [`verify_sig`]).
 pub fn verify(mp: &MultiPayload) -> Result<PublicKey, &'static str> {
+    verify_sig(mp).map(|v| v.key)
+}
+
+fn verify_classical(mp: &MultiPayload) -> Result<PublicKey, &'static str> {
     match mp {
         MultiPayload::RawEd25519 { payload, public_key, signature } => {
             let (pk, sig) = (ed_key(public_key)?, ed_sig(signature)?);
@@ -449,7 +970,8 @@ pub fn verify(mp: &MultiPayload) -> Result<PublicKey, &'static str> {
             if !ok_flags || client_data_json.len() > MAX_CLIENT_DATA_LEN {
                 return Err(E_WEBAUTHN);
             }
-            let c: ClientData = serde_json::from_str(client_data_json).map_err(|_| E_WEBAUTHN)?;
+            let c: ClientData =
+                serde_json::from_slice(client_data_json.as_bytes()).map_err(|_| E_WEBAUTHN)?;
             let challenge = URL_SAFE_NO_PAD.decode(&c.challenge).map_err(|_| E_WEBAUTHN)?;
             if c.typ != "webauthn.get" || challenge != env::sha256_array(payload.as_bytes()) {
                 return Err(E_WEBAUTHN);
@@ -478,6 +1000,7 @@ pub fn verify(mp: &MultiPayload) -> Result<PublicKey, &'static str> {
                 ed_verify(&sig, &signed, &pk)
             }
         }
+        MultiPayload::MlDsa65 { .. } | MultiPayload::Hybrid { .. } => Err(E_PAYLOAD),
     }
 }
 
@@ -582,6 +1105,11 @@ pub fn versioned_nonce(salt: [u8; 4], deadline_ns: u64, random: [u8; 15]) -> [u8
 
 /// Used nonces with the time after which each may be pruned (its nonce deadline): a replay after
 /// that fails `E_DEADLINE` / `E_NONCE_DEADLINE`, so pruning never re-opens a nonce.
+/// 1.1.0 (M5): at most MAX_OWNER_NONCES entries and never a refusal for room. A 33rd evicts the
+/// entry with the earliest nonce deadline (the first stored of a tie) and raises the caller's
+/// `floor` to that deadline; a nonce whose deadline is at or below the floor is refused
+/// `E_NONCE_DEADLINE`, so eviction never re-opens a nonce either. The entries keep 1.0.0's borsh
+/// layout; the caller stores the floor apart (0 = nothing evicted yet).
 #[near(serializers = [borsh])]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NonceStore(pub Vec<([u8; 32], u64)>);
@@ -596,22 +1124,35 @@ impl NonceStore {
         self.0.iter().any(|(n, _)| n == nonce)
     }
 
-    /// prune, then `E_NONCE_USED` / `E_NONCES_FULL` (at MAX_OWNER_NONCES live entries), then add.
-    pub fn insert(&mut self, nonce: [u8; 32], expires_ns: u64, now: u64) -> Result<(), &'static str> {
-        self.check(&nonce, now)?;
+    /// [`check`](Self::check), prune, add; then, over MAX_OWNER_NONCES, evict the earliest nonce
+    /// deadline (the new entry included) into `floor`.
+    pub fn insert(
+        &mut self,
+        nonce: [u8; 32],
+        expires_ns: u64,
+        floor: &mut u64,
+        now: u64,
+    ) -> Result<(), &'static str> {
+        self.check(&nonce, expires_ns, *floor, now)?;
         self.prune(now);
         self.0.push((nonce, expires_ns));
+        while self.0.len() > MAX_OWNER_NONCES {
+            // the first of equal minima (min_by_key); the store is not empty here
+            let i = (0..self.0.len()).min_by_key(|&i| self.0[i].1).unwrap_or(0);
+            *floor = (*floor).max(self.0.remove(i).1);
+        }
         Ok(())
     }
 
-    /// The checks of [`insert`](Self::insert) without writing (views).
-    pub fn check(&self, nonce: &[u8; 32], now: u64) -> Result<(), &'static str> {
-        let live = self.0.iter().filter(|(_, e)| *e >= now);
-        if live.clone().any(|(n, _)| n == nonce) {
+    /// The checks of [`insert`](Self::insert) without writing (views): a live used nonce is
+    /// `E_NONCE_USED`; else a nonce deadline (`expires_ns`) at or below `floor`, which may be an
+    /// evicted one, is `E_NONCE_DEADLINE`.
+    pub fn check(&self, nonce: &[u8; 32], expires_ns: u64, floor: u64, now: u64) -> Result<(), &'static str> {
+        if self.0.iter().any(|(n, e)| *e >= now && n == nonce) {
             return Err(E_NONCE_USED);
         }
-        if live.count() >= MAX_OWNER_NONCES {
-            return Err(E_NONCES_FULL);
+        if expires_ns <= floor {
+            return Err(E_NONCE_DEADLINE);
         }
         Ok(())
     }
@@ -773,4 +1314,158 @@ pub fn p256_on_curve(xy: &[u8; 64]) -> bool {
     let minus_3x = if three_x == [0; 4] { three_x } else { u256_sub(&P256_P, &three_x) };
     let rhs = add_mod(&add_mod(&x3, &minus_3x), &P256_B);
     mul_mod(&y, &y) == rhs
+}
+
+// ---------------------------------------------------------------- ed25519 / secp256k1 points (1.1.0)
+
+/// A prime p with 2^256 ≡ c (mod p) for a small c: 2^255 − 19 (c = 38), secp256k1's p (c = 2^32 + 977).
+struct Field {
+    p: U256,
+    c: u64,
+}
+
+const F25519: Field = Field {
+    p: [0xffff_ffff_ffff_ffed, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0x7fff_ffff_ffff_ffff],
+    c: 38,
+};
+const FK1: Field = Field {
+    p: [0xffff_fffe_ffff_fc2f, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff],
+    c: 0x1_0000_03d1,
+};
+/// The ed25519 curve constant d = −121665/121666 (mod 2^255 − 19).
+const ED_D: U256 =
+    [0x75eb_4dca_1359_78a3, 0x0070_0a4d_4141_d8ab, 0x8cc7_4079_7779_e898, 0x5203_6cee_2b6f_fe73];
+
+impl Field {
+    /// a < 2^256 → a mod p (at most two subtractions: p > 2^255).
+    fn norm(&self, mut a: U256) -> U256 {
+        while u256_ge(&a, &self.p) {
+            a = u256_sub(&a, &self.p);
+        }
+        a
+    }
+
+    fn add(&self, a: &U256, b: &U256) -> U256 {
+        let mut r = [0u64; 4];
+        let mut carry = 0u128;
+        for i in 0..4 {
+            let t = a[i] as u128 + b[i] as u128 + carry;
+            r[i] = t as u64;
+            carry = t >> 64;
+        }
+        // a carry out is 2^256 ≡ c
+        let r = if carry == 1 { self.fold(r, 1) } else { r };
+        self.norm(r)
+    }
+
+    fn sub(&self, a: &U256, b: &U256) -> U256 {
+        if u256_ge(a, b) {
+            u256_sub(a, b)
+        } else {
+            self.add(&u256_sub(&self.p, b), a)
+        }
+    }
+
+    /// lo + hi · 2^256 ≡ lo + hi · c, for hi < 2^64.
+    fn fold(&self, lo: U256, hi: u64) -> U256 {
+        let mut r = [0u64; 4];
+        let mut carry = hi as u128 * self.c as u128;
+        for i in 0..4 {
+            let t = lo[i] as u128 + carry;
+            r[i] = t as u64;
+            carry = t >> 64;
+        }
+        if carry > 0 {
+            self.fold(r, carry as u64)
+        } else {
+            r
+        }
+    }
+
+    fn mul(&self, a: &U256, b: &U256) -> U256 {
+        let mut w = [0u64; 8];
+        for i in 0..4 {
+            let mut carry = 0u128;
+            for j in 0..4 {
+                let t = a[i] as u128 * b[j] as u128 + w[i + j] as u128 + carry;
+                w[i + j] = t as u64;
+                carry = t >> 64;
+            }
+            w[i + 4] = carry as u64;
+        }
+        // hi · 2^256 ≡ hi · c: one limb at a time from the top
+        let mut r = [w[4], w[5], w[6], w[7]];
+        let mut acc = [0u64; 5];
+        let mut carry = 0u128;
+        for i in 0..4 {
+            let t = r[i] as u128 * self.c as u128 + w[i] as u128 + carry;
+            acc[i] = t as u64;
+            carry = t >> 64;
+        }
+        acc[4] = carry as u64;
+        r = [acc[0], acc[1], acc[2], acc[3]];
+        self.norm(self.fold(r, acc[4]))
+    }
+
+    fn pow(&self, a: &U256, e: &U256) -> U256 {
+        let mut r: U256 = [1, 0, 0, 0];
+        for i in (0..256).rev() {
+            r = self.mul(&r, &r);
+            if (e[i / 64] >> (i % 64)) & 1 == 1 {
+                r = self.mul(&r, a);
+            }
+        }
+        r
+    }
+}
+
+fn u256_le(b: &[u8; 32]) -> U256 {
+    let mut r = [0u64; 4];
+    for (i, c) in b.chunks(8).enumerate() {
+        r[i] = u64::from_le_bytes(c.try_into().unwrap_or([0; 8]));
+    }
+    r
+}
+
+/// (p − 5) / 8 = 2^252 − 3 for p = 2^255 − 19 (RFC 8032 §5.1.3's square-root exponent).
+const ED_P58: U256 =
+    [0xffff_ffff_ffff_fffd, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0x0fff_ffff_ffff_ffff];
+
+/// RFC 8032 §5.1.3: the 32 bytes decode to a point of edwards25519: y < p, and x² = (y² − 1) /
+/// (d y² + 1) has a root, with x = 0 only for a clear sign bit. One exponentiation: the candidate
+/// x = u v³ (u v⁷)^((p − 5) / 8) is a root (or i times one) exactly when v x² = ±u.
+pub fn ed25519_decompresses(pk: &[u8; 32]) -> bool {
+    let f = &F25519;
+    let mut yb = *pk;
+    let sign = yb[31] >> 7;
+    yb[31] &= 0x7f;
+    let y = u256_le(&yb);
+    if u256_ge(&y, &f.p) {
+        return false;
+    }
+    let one: U256 = [1, 0, 0, 0];
+    let y2 = f.mul(&y, &y);
+    let u = f.sub(&y2, &one);
+    if u == [0; 4] {
+        // y = ±1: x = 0
+        return sign == 0;
+    }
+    // v = d y² + 1 is never 0 (d is not a square)
+    let v = f.add(&f.mul(&ED_D, &y2), &one);
+    let v3 = f.mul(&f.mul(&v, &v), &v);
+    let v7 = f.mul(&f.mul(&v3, &v3), &v);
+    let x = f.mul(&f.mul(&u, &v3), &f.pow(&f.mul(&u, &v7), &ED_P58));
+    let vx2 = f.mul(&v, &f.mul(&x, &x));
+    vx2 == u || vx2 == f.sub(&[0; 4], &u)
+}
+
+/// `X ‖ Y` (big endian) is a point of secp256k1: x, y < p and y² = x³ + 7 (mod p).
+pub fn secp256k1_on_curve(xy: &[u8; 64]) -> bool {
+    let f = &FK1;
+    let (x, y) = (u256_be(&xy[..32]), u256_be(&xy[32..]));
+    if u256_ge(&x, &f.p) || u256_ge(&y, &f.p) {
+        return false;
+    }
+    let x3 = f.mul(&f.mul(&x, &x), &x);
+    f.mul(&y, &y) == f.add(&x3, &[7, 0, 0, 0])
 }

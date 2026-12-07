@@ -2,27 +2,17 @@
 //! the DEX checked? Real mainnet code + state of each token; the DEX account (dclv2.ref-labs.near)
 //! signs plain ft_transfer / ft_transfer_call as the pool does on a swap payout.
 mod venues_common;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use integration_tests::*;
 use near_workspaces::types::{Gas, NearToken};
 use near_workspaces::AccountId;
-use serde_json::{json, Value};
+use serde_json::json;
 use venues_common::*;
 
+/// The token's mainnet state through the venue harness (a committed snapshot, else a live read
+/// that asks every RPC in turn, cached).
 async fn state(id: &str) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-    use base64::Engine;
-    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "query", "params": {"request_type": "view_state",
-        "finality": "final", "account_id": id, "prefix_base64": ""}});
-    let v: Value =
-        reqwest::Client::new().post("https://free.rpc.fastnear.com").json(&body).send().await?.json().await?;
-    let r = v.get("result").cloned().ok_or_else(|| anyhow!("view_state {id}: {v}"))?;
-    let b64 = base64::engine::general_purpose::STANDARD;
-    r["values"]
-        .as_array()
-        .ok_or_else(|| anyhow!("bad"))?
-        .iter()
-        .map(|kv| Ok((b64.decode(kv["key"].as_str().unwrap())?, b64.decode(kv["value"].as_str().unwrap())?)))
-        .collect()
+    Ok(mainnet_state(id).await?.0)
 }
 
 async fn keyed(e: &VEnv, id: &str) -> Result<near_workspaces::Account> {

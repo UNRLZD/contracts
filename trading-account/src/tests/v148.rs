@@ -55,6 +55,14 @@ pub(super) fn settle(c: &mut TradingAccount, result: PromiseResult, now: u64) {
         u("relayer_counted"),
         s("proof"),
         u("relayer_gas"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     );
 }
 
@@ -67,7 +75,7 @@ fn unlimited() -> TradingAccount {
 
 fn fire_buy(c: &mut TradingAccount, id: u64, now: u64) {
     ctx_pk(me().as_str(), Some(auto_pk()), 0, now);
-    c.execute_order(U64(id), order_buy_ops(NEAR, 5));
+    c.execute_order(U64(id), order_buy_ops(NEAR, 5), None, crate::tests::rev(U64(id)));
 }
 
 /// No allowance set: the view says null, a fire is not week-accounted and its callback carries
@@ -114,7 +122,9 @@ fn v148_unlimited_fires_more_than_20_per_week() {
 fn v148_unlimited_keeps_per_fire_safety() {
     let err = |c: &mut TradingAccount, id: u64, ops: Vec<Op>| {
         ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
-        panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(id), ops)))
+        panics(std::panic::AssertUnwindSafe(|| {
+            c.execute_order(U64(id), ops, None, crate::tests::rev(U64(id)))
+        }))
     };
     // exactly as stored: amount, min_out, output token
     let mut c = unlimited();
@@ -138,7 +148,7 @@ fn v148_unlimited_keeps_per_fire_safety() {
         gas: U64(150 * TGAS),
     }];
     assert_eq!(err(&mut c, id, bad), "E_RECIPIENT");
-    // buys only with wrap as input: token -> token stays device-only
+    // token -> token (1.7.0, C70-57: the relayer fires it) under the same per-fire checks: min_out
     ctx(me().as_str(), 0, 10 * NEAR, T0 + 1);
     let t2t = c
         .place_order(
@@ -155,10 +165,12 @@ fn v148_unlimited_keeps_per_fire_safety() {
         token: a("meme.near"),
         receiver_id: a("v2.ref-finance.near"),
         amount: U128(1_000),
-        msg: rhea_msg("meme.near", "usdc.near", 5),
+        msg: rhea_msg("meme.near", "usdc.near", 4),
         gas: U64(150 * TGAS),
     }];
-    assert_eq!(err(&mut c, t2t, ops), "E_RELAYER_SELL_ONLY");
+    ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
+    let ops = crate::tests::out_regs(&c, Some(t2t), ops);
+    assert_eq!(err(&mut c, t2t, ops), "E_ORDER_MIN_OUT");
     // once while Pending; not after expiry
     let mut c = unlimited();
     let id = place_buy(&mut c, NEAR, 5);
@@ -168,7 +180,12 @@ fn v148_unlimited_keeps_per_fire_safety() {
     let id = place_sell(&mut c, MEME, 1);
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 31 * DAY);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(id), order_sell_ops(MEME, 1)))),
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            U64(id),
+            order_sell_ops(MEME, 1),
+            None,
+            crate::tests::rev(U64(id))
+        ))),
         "E_EXPIRED"
     );
     // the reserve: a buy the liquid balance can't cover is refused (ctx_pk: 10 NEAR balance)
@@ -202,7 +219,12 @@ fn v148_opt_in_enforced_then_back_to_unlimited() {
     let big = place_sell(&mut c, MEME, 50 * NEAR);
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(big), order_sell_ops(MEME, 50 * NEAR)))),
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            U64(big),
+            order_sell_ops(MEME, 50 * NEAR),
+            None,
+            crate::tests::rev(U64(big))
+        ))),
         "E_RELAYER_WEEKLY"
     );
     // the floor: 20 fires of tiny orders, the 21st refused
@@ -211,7 +233,7 @@ fn v148_opt_in_enforced_then_back_to_unlimited() {
         let id = place_sell(&mut c, MEME, 1);
         ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 10 + i);
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            c.execute_order(U64(id), order_sell_ops(MEME, 1))
+            c.execute_order(U64(id), order_sell_ops(MEME, 1), None, crate::tests::rev(U64(id)))
         }))
         .is_ok()
         {
@@ -244,7 +266,7 @@ fn v148_ra7_1_failed_fires_keep_the_floor() {
     for i in 0..30u64 {
         ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 10 + 2 * i);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            c.execute_order(U64(id), order_buy_ops(NEAR, 5))
+            c.execute_order(U64(id), order_buy_ops(NEAR, 5), None, crate::tests::rev(U64(id)))
         }));
         match r {
             Ok(()) => {
@@ -284,7 +306,12 @@ fn v148_init_and_upgrade_semantics() {
             caps(UNLIMITED, UNLIMITED),
             vec![Dex { id: a("v2.ref-finance.near"), kind: DexKind::RheaClassic }],
             a("wrap.near"),
-            Some(AutomationInit { public_key: auto_pk(), allowance: U128(NEAR), weekly_yocto: w }),
+            Some(AutomationInit {
+                public_key: auto_pk(),
+                allowance: U128(NEAR),
+                weekly_yocto: w,
+                lanes: None,
+            }),
             None,
             None,
         );

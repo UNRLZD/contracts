@@ -1165,6 +1165,197 @@
       }
     },
     {
+      "name": "erc191/switch_keys",
+      "expect": "ok",
+      "ctx": {
+        "nowMs": 1790856000000,
+        "verifyingContract": "0123456789abcdef.trade.unrlzd.near",
+        "owner": "0x27bddf118feba46b116925778dfdbc4cbec42edb",
+        "ownerKind": "Secp256k1",
+        "signedEnabled": true,
+        "implicitEnabled": true,
+        "salt": "252812b3"
+      },
+      "hash": "9b357d5363f10a8ef7c01c7fc9021174c88edcbcfbfb310795a0f21a0e7a99e8",
+      "signed": {
+        "standard": "erc191",
+        "payload": "{\"signer_id\":\"0x27bddf118feba46b116925778dfdbc4cbec42edb\",\"verifying_contract\":\"0123456789abcdef.trade.unrlzd.near\",\"deadline\":\"2026-10-01T12:05:00.000Z\",\"nonce\":\"Vij2xgAlKBKzADhFBVFm2hj7PIGJmHYA7cHuNux6jCY=\",\"ops\":[{\"op\":\"switch_keys\",\"add\":[\"ed25519:BMnJR77VZTtK7TvketNYrUMxhXHqGCVgPx91pf8AybQb\"],\"remove\":[\"ed25519:5k3LpReRPaf552ZriPkNstkJMN9kTFzryyX2UGtaKA5o\",\"ed25519:AbUvvAyU9ifKRmsUZ3qmN5udZo9VmpUkLD5TQy9E6U9j\"]}]}",
+        "signature": "secp256k1:7apdh9pqKS6AJrBPiEYZK2iPE6kKkX8rB9gXPdmQiEnTjVWFkeqHpku4Dq5aizvqorcZ5dGkktFxx5pjTazhPePTV"
+      }
+    },
+    {
+      "name": "raw_ed25519/switch_keys removes only (sign out everywhere)",
+      "expect": "ok",
+      "ctx": {
+        "nowMs": 1790856000000,
+        "verifyingContract": "0123456789abcdef.trade.unrlzd.near",
+        "owner": "dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f",
+        "ownerKind": "Ed25519",
+        "signedEnabled": true,
+        "implicitEnabled": true,
+        "salt": "252812b3"
+      },
+      "hash": "9ea1806cda4fde2152f379fb00de890bcb6e1cf7aee53b29538feff948f39584",
+      "signed": {
+        "standard": "raw_ed25519",
+        "payload": "{\"signer_id\":\"dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f\",\"verifying_contract\":\"0123456789abcdef.trade.unrlzd.near\",\"deadline\":\"2026-10-01T12:05:00.000Z\",\"nonce\":\"Vij2xgAlKBKzADhFBVFm2hi9PkaJIA7wyGXBnQfiVMY=\",\"ops\":[{\"op\":\"switch_keys\",\"add\":[],\"remove\":[\"ed25519:BMnJR77VZTtK7TvketNYrUMxhXHqGCVgPx91pf8AybQb\",\"ed25519:5k3LpReRPaf552ZriPkNstkJMN9kTFzryyX2UGtaKA5o\",\"ed25519:AbUvvAyU9ifKRmsUZ3qmN5udZo9VmpUkLD5TQy9E6U9j\",\"ed25519:FPpyTqcVjE2uzGqw5iMonwmHq9bcuTXG3TXPGFRBvXhV\"]}]}",
+        "public_key": "ed25519:FjD2KTkwjKjx22fpjkEtdDXFLvQqeqVrTbARhJdMNnpE",
+        "signature": "ed25519:2iYBpqJrrEoatL3yDfNdG5B7GYFjL5kXk6uv9ezijhHrM1u6pvez3zyC3UVPpGuTotGH9Qk7PuvcQ8dU1xZyxubt"
+      }
+    },
+    {
+      "name": "NEG switch_keys both lists empty",
+      "expect": "E_OPS",
+      "ctx": {
+        "nowMs": 1790856000000,
+        "verifyingContract": "0123456789abcdef.trade.unrlzd.near",
+        "owner": "dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f",
+        "ownerKind": "Ed25519",
+        "signedEnabled": true,
+        "implicitEnabled": true,
+        "salt": "252812b3"
+      },
+      "signed": {
+        "standard": "raw_ed25519",
+        "payload": "{\"signer_id\":\"dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f\",\"verifying_contract\":\"0123456789abcdef.trade.unrlzd.near\",\"deadline\":\"2026-10-01T12:05:00.000Z\",\"nonce\":\"Vij2xgAlKBKzADhFBVFm2hjCGcpJHO0uQr8qV31h3F4=\",\"ops\":[{\"op\":\"switch_keys\",\"add\":[],\"remove\":[]}]}",
+        "public_key": "ed25519:FjD2KTkwjKjx22fpjkEtdDXFLvQqeqVrTbARhJdMNnpE",
+        "signature": "ed25519:3aRrgBVpKXxJgrxjQaHRbVyY3z7guQVYJERV1XYL8eTWNSzQHAnZW4paLMxWJde7JUbAJmpGEeP8guuvm78ZexH2"
+      }
+    },
+    {
+      "name": "NEG switch_keys 33 keys",
+      "expect": "E_TOO_MANY_KEYS",
+      "ctx": {
+        "nowMs": 1790856000000,
+        "verifyingContract": "0123456789abcdef.trade.unrlzd.near",
+        "owner": "dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f",
+        "ownerKind": "Ed25519",
+        "signedEnabled": true,
+        "implicitEnabled": true,
+        "salt": "252812b3"
+      },
+      "signed": {
+        "standard": "raw_ed25519",
+        "payload": "{\"signer_id\":\"dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f\",\"verifying_contract\":\"0123456789abcdef.trade.unrlzd.near\",\"deadline\":\"2026-10-01T12:05:00.000Z\",\"nonce\":\"Vij2xgAlKBKzADhFBVFm2hia8XsQsw12J/mEsnzLfUg=\",\"ops\":[{\"op\":\"switch_keys\",\"add\":[\"ed25519:BMnJR77VZTtK7TvketNYrUMxhXHqGCVgPx91pf8AybQb\",\"ed25519:5k3LpReRPaf552ZriPkNstkJMN9kTFzryyX2UGtaKA5o\",\"ed25519:AbUvvAyU9ifKRmsUZ3qmN5udZo9VmpUkLD5TQy9E6U9j\",\"ed25519:FPpyTqcVjE2uzGqw5iMonwmHq9bcuTXG3TXPGFRBvXhV\",\"ed25519:475SfJQKg1LpnHSTwqTJdbsPLmCMn3kS6R1cgu1ragsM\",\"ed25519:33oEr51M8ZuU4xnvsqEBeSBuNyhRXA9DLNEbqFxuvap5\",\"ed25519:5baDeT6EuuAyrmEoTkJyBZgQxdynpFzds6e9xPvZWof6\",\"ed25519:FCU2tgrSqrSXVZYWaEUfufXgVwWaAVkAA1QsWiedeW43\",\"ed25519:GL1SyhYXYm6mCXQAJ994nKyTgt1hgLNk3kcWEGqe8eTb\"],\"remove\":[\"ed25519:T8f35yYvtw4M1PDBN4GeZDN2dGvnzT2zA7vQ27E2TMg\",\"ed25519:2QdSfi2jWbxSQZyfjvqjw244wbEbDc25NPHhLFrAMVxk\",\"ed25519:2rryRZhqihYdCGC7dwTijwVLMzLz8v52FpEXSXn75JV6\",\"ed25519:55z6GTTEyXyYSBA3HtGnrGUruTtsjmaB2NCghphP3D14\",\"ed25519:DcWJ5gzj8JjjVXPDyYzoCd68PVh6p6qLnsuLrqXxXtA6\",\"ed25519:Bgfn8JmRVhKgsukuH3SrphbryYGG48qmWZqckGqNCQxB\",\"ed25519:F3A8eEDbckhoaaGNWGa5Z9z5Hu6eG29JXBePid2FJrNt\",\"ed25519:6RoxPwxsKzovicqLF6F7JNCAvi1pyXUX5tQE7ae2CSni\",\"ed25519:CYKfTsho8rDmdgQwvBPFswpiHDqsx2sf4jJZhZYiycP3\",\"ed25519:HVPt3XXs4FceJMW2HrhRuey7A7VX9F94NM9DNcWe8SVQ\",\"ed25519:4yWwyRCWZr7uQuGWAwGsEDre1rbM3UgTGSL7m6BXYQSb\",\"ed25519:BUoCFv9cB1BbuXFoboBMX1uBH4V1JBeV1xTcTZYepqao\",\"ed25519:6rNDZiSAYoSJhmxUXQ5P7ujBRBEN7TofXg7g63aacqSb\",\"ed25519:EFDDbE4F7YahLpLwQSDtFmjSUDqDu4BJymgh8Wjb3o3A\",\"ed25519:7gQYQYj7WagmuzB7b8TcCcj1aWCMGyYUniasuWMtuf3f\",\"ed25519:EEfYWNrg1Wcwv1KQW2JnCFiRM4BjuhzNY4MN3yfeMdea\",\"ed25519:7ZXw17sEsBtGxbw3qjBbc6usBmUKucabHbHqb74rcfyN\",\"ed25519:8wfDT3oJQPcqmWK1E1PFX1YEK2Yc1yMdfhVVWUaqrwiz\",\"ed25519:FKWQ9x7zZtJgJjFcmwJfs5CP1eFKhiDrVbhQuNd7x2kF\",\"ed25519:AwRZb3qJu8disiMfSZgoxmXGMZ5qHKoWbpd4oqgVwu7U\",\"ed25519:8UrVR2gt1wEyqcPvZAEL6on7hW6yWJj7ZqhqTaPsCX7T\",\"ed25519:E7Hm6eC4R3cUnXRnV6oYrPXCPTAorefZb7hs28Uj6FvE\",\"ed25519:AR4bXeHxdADdim3xNp2xbBZeM2Z8TYFN6HVMcvFxnsP5\",\"ed25519:GfGNvVqEnB7xSoTQQ3g2hHBpZ3umk5hH27FwampigUvf\"]}]}",
+        "public_key": "ed25519:FjD2KTkwjKjx22fpjkEtdDXFLvQqeqVrTbARhJdMNnpE",
+        "signature": "ed25519:2HTcosciESojMMKaWbx2acqYxjCbEwNYC99fBTNQk7yGF3sXGaQbby3j6LV9DeZuff2FAb38msfpyqKddEhXHvqN"
+      }
+    },
+    {
+      "name": "NEG switch_keys 32 keys, one twice",
+      "expect": "E_DUP_KEY",
+      "ctx": {
+        "nowMs": 1790856000000,
+        "verifyingContract": "0123456789abcdef.trade.unrlzd.near",
+        "owner": "dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f",
+        "ownerKind": "Ed25519",
+        "signedEnabled": true,
+        "implicitEnabled": true,
+        "salt": "252812b3"
+      },
+      "signed": {
+        "standard": "raw_ed25519",
+        "payload": "{\"signer_id\":\"dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f\",\"verifying_contract\":\"0123456789abcdef.trade.unrlzd.near\",\"deadline\":\"2026-10-01T12:05:00.000Z\",\"nonce\":\"Vij2xgAlKBKzADhFBVFm2hgpmxKYgxoZpj0jJJFkWQ8=\",\"ops\":[{\"op\":\"switch_keys\",\"add\":[\"ed25519:BMnJR77VZTtK7TvketNYrUMxhXHqGCVgPx91pf8AybQb\",\"ed25519:5k3LpReRPaf552ZriPkNstkJMN9kTFzryyX2UGtaKA5o\",\"ed25519:AbUvvAyU9ifKRmsUZ3qmN5udZo9VmpUkLD5TQy9E6U9j\",\"ed25519:FPpyTqcVjE2uzGqw5iMonwmHq9bcuTXG3TXPGFRBvXhV\",\"ed25519:475SfJQKg1LpnHSTwqTJdbsPLmCMn3kS6R1cgu1ragsM\",\"ed25519:33oEr51M8ZuU4xnvsqEBeSBuNyhRXA9DLNEbqFxuvap5\",\"ed25519:5baDeT6EuuAyrmEoTkJyBZgQxdynpFzds6e9xPvZWof6\",\"ed25519:FCU2tgrSqrSXVZYWaEUfufXgVwWaAVkAA1QsWiedeW43\"],\"remove\":[\"ed25519:GL1SyhYXYm6mCXQAJ994nKyTgt1hgLNk3kcWEGqe8eTb\",\"ed25519:T8f35yYvtw4M1PDBN4GeZDN2dGvnzT2zA7vQ27E2TMg\",\"ed25519:2QdSfi2jWbxSQZyfjvqjw244wbEbDc25NPHhLFrAMVxk\",\"ed25519:2rryRZhqihYdCGC7dwTijwVLMzLz8v52FpEXSXn75JV6\",\"ed25519:55z6GTTEyXyYSBA3HtGnrGUruTtsjmaB2NCghphP3D14\",\"ed25519:DcWJ5gzj8JjjVXPDyYzoCd68PVh6p6qLnsuLrqXxXtA6\",\"ed25519:Bgfn8JmRVhKgsukuH3SrphbryYGG48qmWZqckGqNCQxB\",\"ed25519:F3A8eEDbckhoaaGNWGa5Z9z5Hu6eG29JXBePid2FJrNt\",\"ed25519:6RoxPwxsKzovicqLF6F7JNCAvi1pyXUX5tQE7ae2CSni\",\"ed25519:CYKfTsho8rDmdgQwvBPFswpiHDqsx2sf4jJZhZYiycP3\",\"ed25519:HVPt3XXs4FceJMW2HrhRuey7A7VX9F94NM9DNcWe8SVQ\",\"ed25519:4yWwyRCWZr7uQuGWAwGsEDre1rbM3UgTGSL7m6BXYQSb\",\"ed25519:BUoCFv9cB1BbuXFoboBMX1uBH4V1JBeV1xTcTZYepqao\",\"ed25519:6rNDZiSAYoSJhmxUXQ5P7ujBRBEN7TofXg7g63aacqSb\",\"ed25519:EFDDbE4F7YahLpLwQSDtFmjSUDqDu4BJymgh8Wjb3o3A\",\"ed25519:7gQYQYj7WagmuzB7b8TcCcj1aWCMGyYUniasuWMtuf3f\",\"ed25519:EEfYWNrg1Wcwv1KQW2JnCFiRM4BjuhzNY4MN3yfeMdea\",\"ed25519:7ZXw17sEsBtGxbw3qjBbc6usBmUKucabHbHqb74rcfyN\",\"ed25519:8wfDT3oJQPcqmWK1E1PFX1YEK2Yc1yMdfhVVWUaqrwiz\",\"ed25519:FKWQ9x7zZtJgJjFcmwJfs5CP1eFKhiDrVbhQuNd7x2kF\",\"ed25519:AwRZb3qJu8disiMfSZgoxmXGMZ5qHKoWbpd4oqgVwu7U\",\"ed25519:8UrVR2gt1wEyqcPvZAEL6on7hW6yWJj7ZqhqTaPsCX7T\",\"ed25519:E7Hm6eC4R3cUnXRnV6oYrPXCPTAorefZb7hs28Uj6FvE\",\"ed25519:BMnJR77VZTtK7TvketNYrUMxhXHqGCVgPx91pf8AybQb\"]}]}",
+        "public_key": "ed25519:FjD2KTkwjKjx22fpjkEtdDXFLvQqeqVrTbARhJdMNnpE",
+        "signature": "ed25519:3Fb8EdgVzh7d3NMLSbooSfQeCHbAjMpw7gTnuGSqpc4U3kTm7erhSi3G6DFRLHaDvf6LeKSXFG9qFMhKnfr9o4QQ"
+      }
+    },
+    {
+      "name": "NEG switch_keys a key twice in add",
+      "expect": "E_DUP_KEY",
+      "ctx": {
+        "nowMs": 1790856000000,
+        "verifyingContract": "0123456789abcdef.trade.unrlzd.near",
+        "owner": "dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f",
+        "ownerKind": "Ed25519",
+        "signedEnabled": true,
+        "implicitEnabled": true,
+        "salt": "252812b3"
+      },
+      "signed": {
+        "standard": "raw_ed25519",
+        "payload": "{\"signer_id\":\"dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f\",\"verifying_contract\":\"0123456789abcdef.trade.unrlzd.near\",\"deadline\":\"2026-10-01T12:05:00.000Z\",\"nonce\":\"Vij2xgAlKBKzADhFBVFm2hgpmoOQ3cCr+YbYgdZ+5qc=\",\"ops\":[{\"op\":\"switch_keys\",\"add\":[\"ed25519:BMnJR77VZTtK7TvketNYrUMxhXHqGCVgPx91pf8AybQb\",\"ed25519:BMnJR77VZTtK7TvketNYrUMxhXHqGCVgPx91pf8AybQb\"],\"remove\":[]}]}",
+        "public_key": "ed25519:FjD2KTkwjKjx22fpjkEtdDXFLvQqeqVrTbARhJdMNnpE",
+        "signature": "ed25519:cjQd7RnAGBhYELs1WLb2zCAoMs2hLgN327eExWZe5igbgjsZJLxdTP1ALCX1EYo8LfNjUMnSSoJpU74HapTRYfB"
+      }
+    },
+    {
+      "name": "NEG switch_keys a key in both lists",
+      "expect": "E_DUP_KEY",
+      "ctx": {
+        "nowMs": 1790856000000,
+        "verifyingContract": "0123456789abcdef.trade.unrlzd.near",
+        "owner": "dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f",
+        "ownerKind": "Ed25519",
+        "signedEnabled": true,
+        "implicitEnabled": true,
+        "salt": "252812b3"
+      },
+      "signed": {
+        "standard": "raw_ed25519",
+        "payload": "{\"signer_id\":\"dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f\",\"verifying_contract\":\"0123456789abcdef.trade.unrlzd.near\",\"deadline\":\"2026-10-01T12:05:00.000Z\",\"nonce\":\"Vij2xgAlKBKzADhFBVFm2hgYNPAIY5HndL+eFEDmYXM=\",\"ops\":[{\"op\":\"switch_keys\",\"add\":[\"ed25519:BMnJR77VZTtK7TvketNYrUMxhXHqGCVgPx91pf8AybQb\"],\"remove\":[\"ed25519:BMnJR77VZTtK7TvketNYrUMxhXHqGCVgPx91pf8AybQb\"]}]}",
+        "public_key": "ed25519:FjD2KTkwjKjx22fpjkEtdDXFLvQqeqVrTbARhJdMNnpE",
+        "signature": "ed25519:5ddHC5KdR9NXzmoigiEdW1UtT33sp128SkYhp4587HaWapEzuEh57TCE5Y9hnSi2Zvju8jvZov3FAFxkwGLE6P8g"
+      }
+    },
+    {
+      "name": "NEG switch_keys with another op",
+      "expect": "E_OPS",
+      "ctx": {
+        "nowMs": 1790856000000,
+        "verifyingContract": "0123456789abcdef.trade.unrlzd.near",
+        "owner": "dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f",
+        "ownerKind": "Ed25519",
+        "signedEnabled": true,
+        "implicitEnabled": true,
+        "salt": "252812b3"
+      },
+      "signed": {
+        "standard": "raw_ed25519",
+        "payload": "{\"signer_id\":\"dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f\",\"verifying_contract\":\"0123456789abcdef.trade.unrlzd.near\",\"deadline\":\"2026-10-01T12:05:00.000Z\",\"nonce\":\"Vij2xgAlKBKzADhFBVFm2hgzSt3kAUI4vIOpyzOw2+g=\",\"ops\":[{\"op\":\"switch_keys\",\"add\":[\"ed25519:BMnJR77VZTtK7TvketNYrUMxhXHqGCVgPx91pf8AybQb\"],\"remove\":[]},{\"op\":\"rotate_salt\"}]}",
+        "public_key": "ed25519:FjD2KTkwjKjx22fpjkEtdDXFLvQqeqVrTbARhJdMNnpE",
+        "signature": "ed25519:4jqmPDepoGAdgtV7AHw5Zz2pEG1estX754XSuLj1JijAGHqCwPCXg2huyLVfAJJuUNMGrdBapQ1hfhgX1zTw52wm"
+      }
+    },
+    {
+      "name": "NEG another op with switch_keys",
+      "expect": "E_OPS",
+      "ctx": {
+        "nowMs": 1790856000000,
+        "verifyingContract": "0123456789abcdef.trade.unrlzd.near",
+        "owner": "dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f",
+        "ownerKind": "Ed25519",
+        "signedEnabled": true,
+        "implicitEnabled": true,
+        "salt": "252812b3"
+      },
+      "signed": {
+        "standard": "raw_ed25519",
+        "payload": "{\"signer_id\":\"dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f\",\"verifying_contract\":\"0123456789abcdef.trade.unrlzd.near\",\"deadline\":\"2026-10-01T12:05:00.000Z\",\"nonce\":\"Vij2xgAlKBKzADhFBVFm2hgCVwBdfVfRjnbR/YTxcMA=\",\"ops\":[{\"op\":\"rotate_salt\"},{\"op\":\"switch_keys\",\"add\":[],\"remove\":[\"ed25519:5k3LpReRPaf552ZriPkNstkJMN9kTFzryyX2UGtaKA5o\"]}]}",
+        "public_key": "ed25519:FjD2KTkwjKjx22fpjkEtdDXFLvQqeqVrTbARhJdMNnpE",
+        "signature": "ed25519:5UNSyqc8kDoPSo51xrz4euRrg7Svgs8T4roc3G1N4txdrv95zq3nDZQm4o3LZpiZhm3o3uL6asZ2daprfGcvXuAF"
+      }
+    },
+    {
+      "name": "NEG two switch_keys",
+      "expect": "E_OPS",
+      "ctx": {
+        "nowMs": 1790856000000,
+        "verifyingContract": "0123456789abcdef.trade.unrlzd.near",
+        "owner": "dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f",
+        "ownerKind": "Ed25519",
+        "signedEnabled": true,
+        "implicitEnabled": true,
+        "salt": "252812b3"
+      },
+      "signed": {
+        "standard": "raw_ed25519",
+        "payload": "{\"signer_id\":\"dad39ae7673ffa142fe1ca09347a9b25bff3513f1f28a624f399a8c3db0c674f\",\"verifying_contract\":\"0123456789abcdef.trade.unrlzd.near\",\"deadline\":\"2026-10-01T12:05:00.000Z\",\"nonce\":\"Vij2xgAlKBKzADhFBVFm2hglFBFBmlwA2qrRb8m0h90=\",\"ops\":[{\"op\":\"switch_keys\",\"add\":[\"ed25519:BMnJR77VZTtK7TvketNYrUMxhXHqGCVgPx91pf8AybQb\"],\"remove\":[]},{\"op\":\"switch_keys\",\"add\":[],\"remove\":[\"ed25519:5k3LpReRPaf552ZriPkNstkJMN9kTFzryyX2UGtaKA5o\"]}]}",
+        "public_key": "ed25519:FjD2KTkwjKjx22fpjkEtdDXFLvQqeqVrTbARhJdMNnpE",
+        "signature": "ed25519:2RGWyTzomWu5NRwpj6g3tuhMhFWgEuveT4ahnMMy1VxCJJK4KvvdFTDe4hux1RZf59vunm1deg1VnuMEs5Jva7u"
+      }
+    },
+    {
       "name": "NEG legacy nonce",
       "expect": "E_NONCE_SALT",
       "ctx": {

@@ -275,17 +275,21 @@ async fn pad_case(
     // sells to wNEAR: fee = bps x min_out (today's FtTransferCall-sell rule); Q: none
     assert_eq!(e.near(e.fees.id()).await? - fees1, fee_q(qo * 99 / 100));
 
-    // the same trade as a raw FtTransferCall (msg_venues parser)
+    // v1.7 (WP1, A-01 / UNR-C-01): the same trades as a raw FtTransferCall reach no curve venue,
+    // from any key (the raw form skips the plan's registration): the pad's own good sell and buy
+    // msgs and every shape below are E_RAW_TRANSFER, before any parser (1.6.0's msg_venues parser
+    // accepted the good shapes and refused the rest E_BAD_MSG / E_MIN_OUT); nothing moves
+    let (q_held, t_held) = (e.ft(&qid, &t.id).await?, e.ft(&tid, &t.id).await?);
     let m = json!({"token": null, "min_swap_amount": "1"}).to_string();
     let raw = json!([{"FtTransferCall": {"token": token, "receiver_id": f, "amount": (s / 4).to_string(), "msg": m, "gas": G.to_string()}}]);
     let r = e.exec(&t, raw, "raw1", NEAR).await?;
     log += &format!("raw FtTransferCall sell: ok={}\n", r.is_success());
-    assert!(r.is_success());
+    fails_with(&r, "E_RAW_TRANSFER");
     let m = json!({"token": token, "min_swap_amount": "1"}).to_string();
     let raw = json!([{"FtTransferCall": {"token": qin, "receiver_id": f, "amount": (a / 10).to_string(), "msg": m, "gas": G.to_string()}}]);
     let r = e.exec(&t, raw, "raw2", max_in).await?;
     log += &format!("raw FtTransferCall buy: ok={}\n", r.is_success());
-    assert!(r.is_success());
+    fails_with(&r, "E_RAW_TRANSFER");
 
     // negatives
     let bad = |m: &str| json!([{"FtTransferCall": {"token": token, "receiver_id": f, "amount": "1000", "msg": m, "gas": G.to_string()}}]);
@@ -297,7 +301,7 @@ async fn pad_case(
             NEAR,
         )
         .await?,
-        "E_BAD_MSG",
+        "E_RAW_TRANSFER",
     );
     fails_with(
         &e.exec(
@@ -307,7 +311,7 @@ async fn pad_case(
             NEAR,
         )
         .await?,
-        "E_BAD_MSG",
+        "E_RAW_TRANSFER",
     );
     fails_with(
         &e.exec(
@@ -317,16 +321,21 @@ async fn pad_case(
             NEAR,
         )
         .await?,
-        "E_BAD_MSG",
+        "E_RAW_TRANSFER",
     );
     fails_with(
         &e.exec(&t, bad(&json!({"token": null, "min_swap_amount": "0"}).to_string()), "n3", NEAR).await?,
-        "E_MIN_OUT",
+        "E_RAW_TRANSFER",
     );
     // a buy paid in a token that is not the factory's quote
     let wrongq = if qs.is_none() { "usdc.near" } else { e.wrap.id().as_str() };
     let m = json!({"token": token, "min_swap_amount": "1"}).to_string();
-    fails_with(&e.exec(&t, json!([{"FtTransferCall": {"token": wrongq, "receiver_id": f, "amount": "1000", "msg": m, "gas": G.to_string()}}]), "n3b", NEAR).await?, "E_BAD_MSG");
+    fails_with(&e.exec(&t, json!([{"FtTransferCall": {"token": wrongq, "receiver_id": f, "amount": "1000", "msg": m, "gas": G.to_string()}}]), "n3b", NEAR).await?, "E_RAW_TRANSFER");
+    assert_eq!(
+        (e.ft(&qid, &t.id).await?, e.ft(&tid, &t.id).await?),
+        (q_held, t_held),
+        "no raw transfer moved a token"
+    );
     fails_with(&e.exec(&t, json!([buy(a, 0)]), "n4", NEAR).await?, "E_BAD_OP");
     let other = json!([{"CurveBuy": {"venue": "other-pad.near", "market": token, "quote": qs, "amount": "1000", "min_out": "1", "gas": G.to_string()}}]);
     fails_with(&e.exec(&t, other, "n5", NEAR).await?, "E_BAD_DEX");
@@ -535,9 +544,10 @@ async fn venues_grafun_fees_and_registration() -> Result<()> {
     assert!(w_in >= min);
     assert_eq!(tre_s, NEAR / 10, "flat 0.1 wNEAR commission on the sell");
     assert_eq!(e.near(e.fees.id()).await? - fees1, fee_of(min));
-    // the pad's own `refferal` key (its spelling) is never accepted in a raw msg
+    // the pad's own `refferal` key (its spelling) is never accepted in a raw msg: v1.7 (WP1, A-01)
+    // refuses every raw FtTransferCall to a curve venue before any parser (E_RAW_TRANSFER)
     let m = json!({"token": null, "min_swap_amount": "1", "refferal": "x.near"}).to_string();
     let raw = json!([{"FtTransferCall": {"token": token, "receiver_id": f, "amount": "1000", "msg": m, "gas": G.to_string()}}]);
-    fails_with(&e.exec(&t, raw, "gr", NEAR).await?, "E_BAD_MSG");
+    fails_with(&e.exec(&t, raw, "gr", NEAR).await?, "E_RAW_TRANSFER");
     Ok(())
 }

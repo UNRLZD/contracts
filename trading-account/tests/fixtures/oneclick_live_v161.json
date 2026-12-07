@@ -1,0 +1,9 @@
+{
+ "name": "v161-live-wd-default-key",
+ "ta": "0fb5bdc4d3ee4230.trade.unrlzd.near",
+ "signed_quote": "{\"amount\":\"1000000000000000000000000\",\"amountIn\":\"1000000000000000000000000\",\"amountInFormatted\":\"1.0\",\"amountInUsd\":\"4.651627861620\",\"amountOut\":\"4639527\",\"amountOutFormatted\":\"4.639527\",\"amountOutUsd\":\"4.639204769306\",\"deadline\":\"2026-10-05T22:53:53.574Z\",\"depositAddress\":\"7a3686ce44b686d886162ab7bcdf5c72a6dc9c660baa60b68b996e0944f9deee\",\"depositType\":\"INTENTS\",\"destinationAsset\":\"nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near\",\"dry\":false,\"minAmountIn\":\"1000000000000000000000000\",\"minAmountOut\":\"4593131\",\"originAsset\":\"nep141:wrap.near\",\"recipient\":\"9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM\",\"recipientType\":\"DESTINATION_CHAIN\",\"refundFee\":\"0\",\"refundTo\":\"0fb5bdc4d3ee4230.trade.unrlzd.near\",\"refundType\":\"ORIGIN_CHAIN\",\"slippageTolerance\":100,\"swapType\":\"EXACT_INPUT\",\"timeEstimate\":9,\"timeWhenInactive\":\"2026-10-05T22:53:53.574Z\",\"timestamp\":\"2026-10-02T21:53:53.917Z\",\"withdrawFee\":\"10155\"}",
+ "signature": "ed25519:3SrjKUg1XrwyxxfEgfWmp8sisGsgq8nqYDoAyu9YhesuPMP2uWFPMSfi4NxZCV2bNTX9eb9mXwUfdvZEQiM9w5Z4",
+ "message": "J3Sv54NL9tvcghAVTLd8SyD9PbMsuopWWd6QAQVMxR8c",
+ "recorded": "2026-10-02T21:53:54.552Z",
+ "note": "LIVE 1Click withdraw quote (keyless, dry:false) recorded 2026-10-03 for TA 1.6.1 tests: wNEAR -> Solana USDC, refund to the canary trading account. Never funded. Signed by the manager key ed25519:reYaWhvwu8Jzo3WUM3zhn6VrhuMEF4eADL17qtRVifc (verified when recorded)."
+}

@@ -6,7 +6,7 @@ NEAR smart contracts for UNRLZD trading accounts.
 |---|---|
 | `trading-account/` | A per-user smart account. It is deployed once as a NEP-591 global contract and referenced by code hash. The owner's device keys trade through an allowlisted set of DEXes (Rhea classic, Rhea DCL, Intear/Plach). Policy limits apply: fee cap, max loss, daily withdraw caps, and automation-key budgets. Withdrawals can also go cross-chain through NEAR Intents (1Click). |
 | `factory/` | `create_account` creates `<hex16(sha256(owner))>.<factory>` in one batch (CreateAccount, Transfer, UseGlobalContract, AddKey, `init`). If creation fails, it refunds the deposit. |
-| `mocks/` | Test-only contracts: `mock-ft`, `global-deployer`, `mock-plach` and `gas-burner`. They are never deployed to mainnet. |
+| `mocks/` | Test-only contracts (`mock-ft`, `mock-plach`, `mock-venue`, `mock-adapter`, `gas-burner`, never deployed to mainnet) plus `global-deployer` (self-authorized staged NEP-591 global publisher used for `>1.5 MiB` WASMs on testnet/mainnet; deployer account is swept/undeployed post-publish). |
 | `tests/` | near-workspaces sandbox tests. `testnet_e2e.rs` is `#[ignore]`d and only runs against testnet. |
 | `scripts/check-factory.sh` | A read-only check that a deployed factory matches the audited code and configuration pinned in an expected-values file (published with each release, outside this tree, since it holds this tree's own build hashes). |
 

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1c96f15093d3c1de723cdbdf3030c772d421d5443f5f9c535bc207927da84a15 # shrinks to acts = [Fire(false), Advance(100), Extend(0), Fire(false), Advance(298), Fire(false), Fire(false), Land(4), Land(3), Land(5), Fire(false), Land(4), Land(2)]

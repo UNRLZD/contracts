@@ -11,20 +11,18 @@
 //! | chipfi | `buy{min_out, for_account: null}` payable | `Q.ft_transfer_call{T, {"min_out"}}` | `sell{amount, min_out}` + `claim{}` one batch, deposit 0 |
 //! | npad | `buy{min_tokens_out}` payable | – | `sell{amount, min_near_out}` 1 yocto (min_near_out always sent) |
 use super::*;
-use near_sdk::serde_json::json;
 
 /// Gas of nearmemefun's `withdraw_near` (it refuses < 60 TGas: "ATTACH_60_TGAS"; 59 fails).
 pub const NEARMEMEFUN_WITHDRAW_TGAS: u64 = 80;
 
 pub fn umbra_buy_msg(min_out: u128) -> String {
-    json!({"action": "buy", "min_out": min_out.to_string()}).to_string()
+    format!("{{\"action\":\"buy\",\"min_out\":\"{min_out}\"}}")
 }
 pub fn revshare_buy_msg(min_out: u128, deadline_ns: u64) -> String {
-    json!({"buy": {"min_tokens_out": min_out.to_string(), "deadline_ns": deadline_ns.to_string()}})
-        .to_string()
+    format!("{{\"buy\":{{\"min_tokens_out\":\"{min_out}\",\"deadline_ns\":\"{deadline_ns}\"}}}}")
 }
 pub fn chipfi_buy_msg(min_out: u128) -> String {
-    json!({"min_out": min_out.to_string()}).to_string()
+    format!("{{\"min_out\":\"{min_out}\"}}")
 }
 
 pub fn plan(pad: TokenPad, buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &'static str> {
@@ -49,11 +47,11 @@ pub fn plan(pad: TokenPad, buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &
             }
             (_, None) => {
                 let (method, args) = match pad {
-                    TokenPad::NearFun | TokenPad::Npad => ("buy", json!({"min_tokens_out": m.to_string()})),
-                    TokenPad::Umbra => ("buy", json!({"min_out": m.to_string()})),
+                    TokenPad::NearFun | TokenPad::Npad => ("buy", format!("{{\"min_tokens_out\":\"{m}\"}}")),
+                    TokenPad::Umbra => ("buy", format!("{{\"min_out\":\"{m}\"}}")),
                     TokenPad::Nearmemefun => (
                         "buy",
-                        json!({"min_tokens_out": m.to_string(), "deadline_sec": dl_ns / 1_000_000_000}),
+                        format!("{{\"min_tokens_out\":\"{m}\",\"deadline_sec\":{}}}", dl_ns / 1_000_000_000),
                     ),
                     TokenPad::Token0 => {
                         let max = t.max_out.ok_or(E_BAD_OP)?.0;
@@ -62,14 +60,16 @@ pub fn plan(pad: TokenPad, buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &
                         }
                         (
                             "buy",
-                            json!({"max_token_amount": max.to_string(), "min_token_amount": m.to_string(),
-                                "receiver_id": c.me, "referral_id": null}),
+                            format!(
+                                "{{\"max_token_amount\":\"{max}\",\"min_token_amount\":\"{m}\",\"receiver_id\":\"{}\",\"referral_id\":null}}",
+                                c.me
+                            ),
                         )
                     }
-                    TokenPad::Chipfi => ("buy", json!({"min_out": m.to_string(), "for_account": null})),
+                    TokenPad::Chipfi => ("buy", format!("{{\"min_out\":\"{m}\",\"for_account\":null}}")),
                     TokenPad::RevShare => return Err(E_BAD_OP),
                 };
-                (vec![fcall(tok, method, args.to_string(), a, g)], Settle::NearIn)
+                (vec![fcall(tok, method, args, a, g)], Settle::NearIn)
             }
             _ => return Err(E_QUOTE),
         };
@@ -92,19 +92,18 @@ pub fn plan(pad: TokenPad, buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &
     let out = |reported: bool| Settle::Out { native, reported, wnear: false };
     let (calls, settle) = match pad {
         TokenPad::NearFun | TokenPad::Npad => (
-            vec![fcall(tok, "sell", json!({"amount": a.to_string(), "min_near_out": m.to_string()}).to_string(), 1, g)],
+            vec![fcall(tok, "sell", format!("{{\"amount\":\"{a}\",\"min_near_out\":\"{m}\"}}"), 1, g)],
             out(false),
         ),
         TokenPad::Umbra => (
-            vec![fcall(tok, "sell", json!({"amount": a.to_string(), "min_out": m.to_string()}).to_string(), 1, g)],
+            vec![fcall(tok, "sell", format!("{{\"amount\":\"{a}\",\"min_out\":\"{m}\"}}"), 1, g)],
             out(false),
         ),
         TokenPad::RevShare => (
             vec![fcall(
                 tok,
                 "sell",
-                json!({"amount": a.to_string(), "min_quote_out": m.to_string(), "deadline_ns": dl_ns.to_string()})
-                    .to_string(),
+                format!("{{\"amount\":\"{a}\",\"min_quote_out\":\"{m}\",\"deadline_ns\":\"{dl_ns}\"}}"),
                 1,
                 g,
             )],
@@ -124,13 +123,14 @@ pub fn plan(pad: TokenPad, buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &
                     fcall(
                         tok,
                         "sell",
-                        json!({"tokens_in": a.to_string(), "min_near_out": m.to_string(),
-                            "deadline_sec": dl_ns / 1_000_000_000})
-                        .to_string(),
+                        format!(
+                            "{{\"tokens_in\":\"{a}\",\"min_near_out\":\"{m}\",\"deadline_sec\":{}}}",
+                            dl_ns / 1_000_000_000
+                        ),
                         1,
                         sell_g,
                     ),
-                    fcall(tok, "withdraw_near", json!({"amount": m.to_string()}).to_string(), 1, wd_g),
+                    fcall(tok, "withdraw_near", format!("{{\"amount\":\"{m}\"}}"), 1, wd_g),
                 ],
                 out(false),
             )
@@ -139,8 +139,10 @@ pub fn plan(pad: TokenPad, buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &
             vec![fcall(
                 tok,
                 "sell",
-                json!({"token_amount": a.to_string(), "min_near_output_amount": m.to_string(), "receiver_id": c.me})
-                    .to_string(),
+                format!(
+                    "{{\"token_amount\":\"{a}\",\"min_near_output_amount\":\"{m}\",\"receiver_id\":\"{}\"}}",
+                    c.me
+                ),
                 0,
                 g,
             )],
@@ -154,7 +156,7 @@ pub fn plan(pad: TokenPad, buy: bool, t: &CurveTrade, c: &Ctx) -> Result<Plan, &
             let sell_g = g.checked_sub(claim_g).filter(|x| *x >= MIN_CURVE_GAS * TGAS).ok_or(E_GAS)?;
             (
                 vec![
-                    fcall(tok, "sell", json!({"amount": a.to_string(), "min_out": m.to_string()}).to_string(), 0, sell_g),
+                    fcall(tok, "sell", format!("{{\"amount\":\"{a}\",\"min_out\":\"{m}\"}}"), 0, sell_g),
                     fcall(tok, "claim", "{}".to_string(), 0, claim_g),
                 ],
                 out(false),

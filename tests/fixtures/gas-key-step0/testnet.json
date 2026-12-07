@@ -1,0 +1,1879 @@
+{
+  "what": "TA 1.7.0 step 0: NEP-611 gas-key facts measured on testnet (docs/money-flows/247-fire-gas.md §4d)",
+  "network": {
+    "chain_id": "testnet",
+    "protocol_version": 87,
+    "node_version": {
+      "build": "2.14.0-rc.2",
+      "commit": "21ec809d1530c73f68b61509263e0c7c0f6dbb06",
+      "rustc_version": "1.95.0",
+      "version": "2.14.0-rc.2"
+    },
+    "rpc": "https://test.rpc.fastnear.com",
+    "gas_price": "100000000",
+    "min_gas_purchase_price": "1000000000",
+    "burnt_gas_reward": [
+      0,
+      1
+    ],
+    "storage_amount_per_byte": "10000000000000000000",
+    "num_extra_bytes_record": 40,
+    "crates": {
+      "near-primitives": "=0.37.4",
+      "near-crypto": "=0.37.4"
+    }
+  },
+  "run_at_unix": 1791119032,
+  "accounts": {
+    "payer": "ntt-fund5-1790550946.testnet",
+    "ta_stand_in": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+    "stranger": "gk0s1791119032.ntt-fund5-1790550946.testnet",
+    "ta_code": "contracts/out/gas_burner.wasm",
+    "ta_code_sha256": "NNVrBmDq7x1VcrwDg1mWtyyvncfAzUCcXpYkudWUoRz"
+  },
+  "spend_yocto": "82265533760153200000000",
+  "facts": {
+    "f5": {
+      "storage_usage_bytes": {
+        "gas_key_4_lanes": 521,
+        "gas_key_1_lane": 272,
+        "gas_key_16_lanes": 1517,
+        "plain_fc_key": 187
+      },
+      "bytes_per_lane": 83,
+      "gas_key_base_bytes": 189,
+      "near_per_lane": "0.00083",
+      "formula": "per lane = trie_id_len(pk) 33 + NonceIndex 2 + nonce 8 + num_extra_bytes_record 40 = 83 B (nearcore runtime/runtime/src/access_keys.rs gas_key_storage_cost)",
+      "note": "bytes_per_lane/base recomputed from the measured storage_usage_bytes after a bug in the first derivation (16-lane total / 15); raw values unchanged"
+    },
+    "f2": {
+      "refused_key_empty": {
+        "name": "HANDLER_ERROR",
+        "cause": {
+          "info": {},
+          "name": "INVALID_TRANSACTION"
+        },
+        "code": -32000,
+        "message": "Server error",
+        "data": {
+          "TxExecutionError": {
+            "InvalidTxError": {
+              "NotEnoughGasKeyBalance": {
+                "balance": "0",
+                "cost": "300918961371568600000000",
+                "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+              }
+            }
+          }
+        }
+      },
+      "refused_key_short": {
+        "name": "HANDLER_ERROR",
+        "cause": {
+          "info": {},
+          "name": "INVALID_TRANSACTION"
+        },
+        "code": -32000,
+        "message": "Server error",
+        "data": {
+          "TxExecutionError": {
+            "InvalidTxError": {
+              "NotEnoughGasKeyBalance": {
+                "balance": "200000000000000000000000",
+                "cost": "300918961371568600000000",
+                "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+              }
+            }
+          }
+        }
+      },
+      "account_amount": {
+        "before_any_fire": "2498918462207157400000000",
+        "after_funding_key": "2298860509385151200000000",
+        "after_150tgas_fire": "2298860509385151200000000",
+        "after_burn_fire": "2298860509385151200000000"
+      },
+      "key_balance": {
+        "before_fire": "200000000000000000000000",
+        "at_inclusion_block": {
+          "block_hash": "2VguvxYxqNhTWf5HHVLXrAXccs3yk6zwtXmLUrHbKgy4",
+          "block_height": 271530566,
+          "nonce": 0,
+          "permission": {
+            "GasKeyFunctionCall": {
+              "allowance": null,
+              "balance": "49081038628431400000000",
+              "method_names": [
+                "ft_balance_of",
+                "ft_transfer_call"
+              ],
+              "num_nonces": 4,
+              "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+            }
+          }
+        },
+        "after_fire_final": "199862027605443000000000",
+        "after_burn_fire": "195231602678074200000000"
+      },
+      "fire_150tgas": {
+        "hash": "J8cr2WjGuA5Hr8PvqKezPouJRicDr6h2UrdvQ1cR4Sfe",
+        "tokens_burnt_all_outcomes": "137972394557000000000",
+        "key_delta": "137972394557000000000"
+      },
+      "burn_fire_50tgas": {
+        "tokens_burnt_all_outcomes": "4630424927368800000000",
+        "key_delta": "4630424927368800000000"
+      },
+      "receipts_of_150tgas_fire": [
+        {
+          "predecessor_id": "system",
+          "priority": 0,
+          "receipt": {
+            "Action": {
+              "actions": [
+                {
+                  "Transfer": {
+                    "deposit": "150780988977011600000000"
+                  }
+                }
+              ],
+              "gas_price": "0",
+              "input_data_ids": [],
+              "is_promise_yield": false,
+              "output_data_receivers": [],
+              "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+              "signer_public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy"
+            }
+          },
+          "receipt_id": "4wX4uQp71sFU5txk7wYoyhovcpY5ajSxUUeBUWZ9JiiH",
+          "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+        }
+      ]
+    },
+    "f1": {
+      "add_gas_key_with_allowance_refused": true,
+      "add_gas_key_with_allowance_error": "{\"name\":\"HANDLER_ERROR\",\"cause\":{\"info\":{},\"name\":\"INVALID_TRANSACTION\"},\"code\":-32000,\"message\":\"Server error\",\"data\":{\"TxExecutionError\":{\"InvalidTxError\":{\"ActionsValidation\":\"GasKeyFunctionCallAllowanceNotAllowed\"}}}}",
+      "gas_key_view_after_fires": {
+        "block_hash": "GfKS1fKm5vFPbBGZszVtaUAbejPX2QheE48jahR269ub",
+        "block_height": 271530584,
+        "nonce": 0,
+        "permission": {
+          "GasKeyFunctionCall": {
+            "allowance": null,
+            "balance": "195231602678074200000000",
+            "method_names": [
+              "ft_balance_of",
+              "ft_transfer_call"
+            ],
+            "num_nonces": 4,
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+          }
+        }
+      },
+      "plain_key_allowance_before": {
+        "FunctionCall": {
+          "allowance": "250000000000000000000000",
+          "method_names": [
+            "ft_balance_of",
+            "ft_transfer_call"
+          ],
+          "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+        }
+      },
+      "plain_key_allowance_after": {
+        "FunctionCall": {
+          "allowance": "249861135434667500000000",
+          "method_names": [
+            "ft_balance_of",
+            "ft_transfer_call"
+          ],
+          "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+        }
+      },
+      "plain_key_fire_tokens_burnt": "138864565332500000000"
+    },
+    "f3": {
+      "stranger_fund_success": true,
+      "hash": "AMHSCzTJKQWUSKHKkEfRikGUvbjAYBtmZ7BBzz7LJJK4",
+      "key_balance_after": "495231602678074200000000",
+      "fund_plain_key_status": {
+        "Failure": {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "GasKeyDoesNotExist": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "public_key": "ed25519:8bjhA9xNZjTyNPpdfbH5LJL29JvtkxbEbjDtKYbRRemg"
+              }
+            }
+          }
+        }
+      }
+    },
+    "f4": {
+      "delete_alone_status": {
+        "Failure": {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "GasKeyBalanceTooHigh": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "balance": "1050000000000000000000000",
+                "public_key": "ed25519:96uYsLXJQPqZuVeJNi6mhTbk7fQtYL5XPy3AbwWDj7Xc"
+              }
+            }
+          }
+        }
+      },
+      "batch_add_then_delete_status": {
+        "Failure": {
+          "ActionError": {
+            "index": 1,
+            "kind": {
+              "GasKeyBalanceTooHigh": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "balance": "1050000000000000000000000",
+                "public_key": "ed25519:96uYsLXJQPqZuVeJNi6mhTbk7fQtYL5XPy3AbwWDj7Xc"
+              }
+            }
+          }
+        }
+      },
+      "gn_after_batch": {
+        "block_hash": "5UaFFaj21cA2JQZW25oYENvx115bt9y2DSjK9K19H27X",
+        "block_height": 271530624,
+        "error": "access key ed25519:9UcB8vZTh9z7c6rhfYGK7bGqBvxrHwN3PRoVFCWdi29e does not exist while viewing",
+        "logs": []
+      },
+      "batch_delete_then_add_status": {
+        "Failure": {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "GasKeyBalanceTooHigh": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "balance": "1050000000000000000000000",
+                "public_key": "ed25519:96uYsLXJQPqZuVeJNi6mhTbk7fQtYL5XPy3AbwWDj7Xc"
+              }
+            }
+          }
+        }
+      },
+      "gn_after_batch_rev": {
+        "block_hash": "2QfvnqgpGqFZsN3bfVCV2FC3qJVtUMTmNQo8B8qJAFKo",
+        "block_height": 271530631,
+        "error": "access key ed25519:9UcB8vZTh9z7c6rhfYGK7bGqBvxrHwN3PRoVFCWdi29e does not exist while viewing",
+        "logs": []
+      },
+      "undeletable_key_fire_success": true,
+      "delete_at_0_01_receipt_tokens_burnt": "10020300612500000000000",
+      "account_amount_before_after_delete": [
+        "3338322854053794300000000",
+        "3338282252828794300000000"
+      ]
+    },
+    "f7": {
+      "same_key_add_status": {
+        "Failure": {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "AddKeyAlreadyExists": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy"
+              }
+            }
+          }
+        }
+      },
+      "convert_batch_success": true,
+      "convert_batch_status": {
+        "SuccessValue": ""
+      },
+      "convert_hash": "5GoTpWaZPBD4ZTm1MRRK5Z8BDDFj6C5o9TmiYxUCSmG6",
+      "converted_key_view": {
+        "block_hash": "3wREQ2xDx4oYtaqaZ6ZghU3PZU6ePoaVEPsrypiaEnnw",
+        "block_height": 271530666,
+        "nonce": 0,
+        "permission": {
+          "GasKeyFunctionCall": {
+            "allowance": null,
+            "balance": "0",
+            "method_names": [
+              "ft_balance_of",
+              "ft_transfer_call"
+            ],
+            "num_nonces": 4,
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+          }
+        }
+      },
+      "converted_key_nonces": [
+        271530664000000,
+        271530664000000,
+        271530664000000,
+        271530664000000
+      ],
+      "v0_on_converted_key_error": {
+        "name": "HANDLER_ERROR",
+        "cause": {
+          "info": {},
+          "name": "INVALID_TRANSACTION"
+        },
+        "code": -32000,
+        "message": "Server error",
+        "data": {
+          "TxExecutionError": {
+            "InvalidTxError": {
+              "InvalidNonceIndex": {
+                "num_nonces": 4,
+                "tx_nonce_index": null
+              }
+            }
+          }
+        }
+      },
+      "v1_on_converted_key_success": true,
+      "reverse_batch_status": {
+        "SuccessValue": ""
+      },
+      "float_before_reverse": "49861135434667500000000",
+      "reverse_receipt_tokens_burnt": "49891663778193600000000"
+    },
+    "g2_concurrency": {
+      "key_balance_at_start": "650000000000000000000000",
+      "fires": [
+        {
+          "lane": 0,
+          "hash": "BGW5RqqVNXqaax8ZJYSQTsJ65rY2dn7gcgNzihjd9S6A",
+          "accepted": true,
+          "rpc": {
+            "final_execution_status": "EXECUTED_OPTIMISTIC"
+          },
+          "status": {
+            "SuccessValue": "IjEwMDAi"
+          },
+          "block_hash": "7RUZ2Lt5BLocNayse4iSHJbYLKvAHWvwrEXfQzzcXpAF"
+        },
+        {
+          "lane": 1,
+          "hash": "H5wXdwJRK5yDRLh1gxsPLcm5Rg4PB4sR4fngqt9rDkXu",
+          "accepted": true,
+          "rpc": {
+            "final_execution_status": "EXECUTED_OPTIMISTIC"
+          },
+          "status": {
+            "SuccessValue": "IjEwMDAi"
+          },
+          "block_hash": "G8r7HSwLXHyx9f6sw6nnHXhvHQrUW6St6c3XTwmdns7C"
+        },
+        {
+          "lane": 2,
+          "hash": "E3EHDudJJ4t72thMbFHHmv7SW6A2Q8YSLhdgmFGU3izT",
+          "accepted": true,
+          "rpc": {
+            "final_execution_status": "EXECUTED_OPTIMISTIC"
+          },
+          "status": {
+            "SuccessValue": "IjEwMDAi"
+          },
+          "block_hash": "G8r7HSwLXHyx9f6sw6nnHXhvHQrUW6St6c3XTwmdns7C"
+        },
+        {
+          "lane": 3,
+          "hash": "GrWXVCCd3jphXtxBeRz9UwCyjbMDgN39HZcuKoBuscho",
+          "accepted": false,
+          "rpc": {
+            "name": "HANDLER_ERROR",
+            "cause": {
+              "info": {
+                "cause": "NOT_OBSERVED"
+              },
+              "name": "TIMEOUT_ERROR"
+            },
+            "code": -32000,
+            "message": "Server error",
+            "data": "Timeout"
+          }
+        }
+      ],
+      "attached_tgas_each": 200
+    },
+    "f6": {
+      "rpc_tx_transaction": {
+        "actions": [
+          {
+            "FunctionCall": {
+              "args": "eyJhY2NvdW50X2lkIjoiYS50ZXN0bmV0In0=",
+              "deposit": "0",
+              "gas": 150000000000000,
+              "method_name": "ft_balance_of"
+            }
+          }
+        ],
+        "hash": "J8cr2WjGuA5Hr8PvqKezPouJRicDr6h2UrdvQ1cR4Sfe",
+        "nonce": 271530527000001,
+        "nonce_index": 0,
+        "priority_fee": 0,
+        "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy",
+        "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+        "signature": "ed25519:9YSLh5j1Kf9Bqnkt2NsVT9eTedxC2t2MoH3NutbQjevSsZRfPKTbFkgQkA86eMpqBvTNkPYZtDgHdNf79nzr3e2",
+        "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+      },
+      "rpc_tx_status_receipts": [
+        {
+          "predecessor_id": "system",
+          "priority": 0,
+          "receipt": {
+            "Action": {
+              "actions": [
+                {
+                  "Transfer": {
+                    "deposit": "150780988977011600000000"
+                  }
+                }
+              ],
+              "gas_price": "0",
+              "input_data_ids": [],
+              "is_promise_yield": false,
+              "output_data_receivers": [],
+              "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+              "signer_public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy"
+            }
+          },
+          "receipt_id": "4wX4uQp71sFU5txk7wYoyhovcpY5ajSxUUeBUWZ9JiiH",
+          "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+        }
+      ],
+      "neardata_block_height": 271530566,
+      "neardata_tx": {
+        "outcome": {
+          "execution_outcome": {
+            "block_hash": "2VguvxYxqNhTWf5HHVLXrAXccs3yk6zwtXmLUrHbKgy4",
+            "id": "J8cr2WjGuA5Hr8PvqKezPouJRicDr6h2UrdvQ1cR4Sfe",
+            "outcome": {
+              "executor_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+              "gas_burnt": 308146701426,
+              "logs": [],
+              "metadata": {
+                "gas_profile": null,
+                "version": 1
+              },
+              "receipt_ids": [
+                "8CUwg7uSY8yFnuFQTakfHrG3Em6sLup9oSnUVwizs6HP"
+              ],
+              "status": {
+                "SuccessReceiptId": "8CUwg7uSY8yFnuFQTakfHrG3Em6sLup9oSnUVwizs6HP"
+              },
+              "tokens_burnt": "30814670142600000000"
+            },
+            "proof": [
+              {
+                "direction": "Right",
+                "hash": "CAVtZ7UQpgVyCv9y2BmCWygdpctREXDdvoga8PgTy6Tv"
+              }
+            ]
+          },
+          "receipt": null
+        },
+        "transaction": {
+          "actions": [
+            {
+              "FunctionCall": {
+                "args": "eyJhY2NvdW50X2lkIjoiYS50ZXN0bmV0In0=",
+                "deposit": "0",
+                "gas": 150000000000000,
+                "method_name": "ft_balance_of"
+              }
+            }
+          ],
+          "hash": "J8cr2WjGuA5Hr8PvqKezPouJRicDr6h2UrdvQ1cR4Sfe",
+          "nonce": 271530527000001,
+          "nonce_index": 0,
+          "priority_fee": 0,
+          "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy",
+          "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+          "signature": "ed25519:9YSLh5j1Kf9Bqnkt2NsVT9eTedxC2t2MoH3NutbQjevSsZRfPKTbFkgQkA86eMpqBvTNkPYZtDgHdNf79nzr3e2",
+          "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+        }
+      },
+      "neardata_receipts": [
+        {
+          "block": 271530567,
+          "receipt": {
+            "predecessor_id": "system",
+            "priority": 0,
+            "receipt": {
+              "Action": {
+                "actions": [
+                  {
+                    "Transfer": {
+                      "deposit": "150780988977011600000000"
+                    }
+                  }
+                ],
+                "gas_price": "0",
+                "input_data_ids": [],
+                "is_promise_yield": false,
+                "output_data_receivers": [],
+                "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "signer_public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy"
+              }
+            },
+            "receipt_id": "4wX4uQp71sFU5txk7wYoyhovcpY5ajSxUUeBUWZ9JiiH",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+          }
+        }
+      ],
+      "rpc_add_gas_key_action": {
+        "step": "f1/f5: AddKey gas key, 4 lanes, allowance None",
+        "hash": "AMxeZyS3KK58XefTuiqaNPsqZdn8WjAuiLbz1DTNoS4",
+        "kind": "V0",
+        "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+        "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+        "nonce_index": null,
+        "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+        "block_hash": "8Kw5CWPGBNLucZRvscKZCAQquqbojgk9jiPmN9pcdyj6",
+        "status": {
+          "SuccessValue": ""
+        },
+        "receipt_failures": [],
+        "explorer": "https://testnet.nearblocks.io/txns/AMxeZyS3KK58XefTuiqaNPsqZdn8WjAuiLbz1DTNoS4"
+      },
+      "action_shapes": [
+        {
+          "step": "f1/f5: AddKey gas key, 4 lanes, allowance None",
+          "hash": "AMxeZyS3KK58XefTuiqaNPsqZdn8WjAuiLbz1DTNoS4",
+          "transaction": {
+            "actions": [
+              {
+                "AddKey": {
+                  "access_key": {
+                    "nonce": 0,
+                    "permission": {
+                      "GasKeyFunctionCall": {
+                        "allowance": null,
+                        "balance": "0",
+                        "method_names": [
+                          "ft_balance_of",
+                          "ft_transfer_call"
+                        ],
+                        "num_nonces": 4,
+                        "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+                      }
+                    }
+                  },
+                  "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy"
+                }
+              }
+            ],
+            "hash": "AMxeZyS3KK58XefTuiqaNPsqZdn8WjAuiLbz1DTNoS4",
+            "nonce": 271530504000002,
+            "priority_fee": 0,
+            "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+            "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+          }
+        },
+        {
+          "step": "f5: AddKey gas key, 1 lane",
+          "hash": "2dmqPJa88LVfZMrNX7L7g8kuPQ3hx2vfRNBpDTJ1Ki1N",
+          "transaction": {
+            "actions": [
+              {
+                "AddKey": {
+                  "access_key": {
+                    "nonce": 0,
+                    "permission": {
+                      "GasKeyFunctionCall": {
+                        "allowance": null,
+                        "balance": "0",
+                        "method_names": [
+                          "ft_balance_of",
+                          "ft_transfer_call"
+                        ],
+                        "num_nonces": 1,
+                        "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+                      }
+                    }
+                  },
+                  "public_key": "ed25519:GVVCLumAGPcqt2zZJUprDSDDSDky1gSWKQmruTjK4ks4"
+                }
+              }
+            ],
+            "hash": "2dmqPJa88LVfZMrNX7L7g8kuPQ3hx2vfRNBpDTJ1Ki1N",
+            "nonce": 271530504000003,
+            "priority_fee": 0,
+            "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+            "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+          }
+        },
+        {
+          "step": "f5: AddKey gas key, 16 lanes",
+          "hash": "61EhtVzUPFqsGJPVXreD91xTX1ee7EF8tk6eLLKi2mHy",
+          "transaction": {
+            "actions": [
+              {
+                "AddKey": {
+                  "access_key": {
+                    "nonce": 0,
+                    "permission": {
+                      "GasKeyFunctionCall": {
+                        "allowance": null,
+                        "balance": "0",
+                        "method_names": [
+                          "ft_balance_of",
+                          "ft_transfer_call"
+                        ],
+                        "num_nonces": 16,
+                        "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+                      }
+                    }
+                  },
+                  "public_key": "ed25519:8wSC91z5QFv1dhgjGMyMWQDM1rTh74Efc8BWGRwUq84G"
+                }
+              }
+            ],
+            "hash": "61EhtVzUPFqsGJPVXreD91xTX1ee7EF8tk6eLLKi2mHy",
+            "nonce": 271530504000004,
+            "priority_fee": 0,
+            "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+            "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+          }
+        },
+        {
+          "step": "f2: TransferToGasKey 0.2 N from the account's own full key",
+          "hash": "CXqKnfvns3j9LLMcnyNpGf715mmdJG9X82H4ZFuEbuG4",
+          "transaction": {
+            "actions": [
+              {
+                "TransferToGasKey": {
+                  "deposit": "200000000000000000000000",
+                  "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy"
+                }
+              }
+            ],
+            "hash": "CXqKnfvns3j9LLMcnyNpGf715mmdJG9X82H4ZFuEbuG4",
+            "nonce": 271530504000006,
+            "priority_fee": 0,
+            "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+            "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+          }
+        },
+        {
+          "step": "f3: stranger -> TA TransferToGasKey(g1, 0.3 N)",
+          "hash": "AMHSCzTJKQWUSKHKkEfRikGUvbjAYBtmZ7BBzz7LJJK4",
+          "transaction": {
+            "actions": [
+              {
+                "TransferToGasKey": {
+                  "deposit": "300000000000000000000000",
+                  "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy"
+                }
+              }
+            ],
+            "hash": "AMHSCzTJKQWUSKHKkEfRikGUvbjAYBtmZ7BBzz7LJJK4",
+            "nonce": 271530511000001,
+            "priority_fee": 0,
+            "public_key": "ed25519:H3nJNAkoozvuXN4qqXiVbNFg3aKKCJP1GXt71yah5vDm",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+            "signer_id": "gk0s1791119032.ntt-fund5-1790550946.testnet"
+          }
+        },
+        {
+          "step": "f3: stranger -> TA TransferToGasKey to a PLAIN key (c1)",
+          "hash": "8TS7iTwQE1cf5JP53p1NVA8mweVZd6qAWXm9qtVRp45r",
+          "transaction": {
+            "actions": [
+              {
+                "TransferToGasKey": {
+                  "deposit": "10000000000000000000000",
+                  "public_key": "ed25519:8bjhA9xNZjTyNPpdfbH5LJL29JvtkxbEbjDtKYbRRemg"
+                }
+              }
+            ],
+            "hash": "8TS7iTwQE1cf5JP53p1NVA8mweVZd6qAWXm9qtVRp45r",
+            "nonce": 271530511000002,
+            "priority_fee": 0,
+            "public_key": "ed25519:H3nJNAkoozvuXN4qqXiVbNFg3aKKCJP1GXt71yah5vDm",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+            "signer_id": "gk0s1791119032.ntt-fund5-1790550946.testnet"
+          }
+        },
+        {
+          "step": "f4: AddKey g2 (gas key, 1 lane)",
+          "hash": "CsYESBbTrqvi4tYUKrMhp6yo6VHah4LEZSjhwGDrnqxP",
+          "transaction": {
+            "actions": [
+              {
+                "AddKey": {
+                  "access_key": {
+                    "nonce": 0,
+                    "permission": {
+                      "GasKeyFunctionCall": {
+                        "allowance": null,
+                        "balance": "0",
+                        "method_names": [
+                          "ft_balance_of",
+                          "ft_transfer_call"
+                        ],
+                        "num_nonces": 1,
+                        "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+                      }
+                    }
+                  },
+                  "public_key": "ed25519:96uYsLXJQPqZuVeJNi6mhTbk7fQtYL5XPy3AbwWDj7Xc"
+                }
+              }
+            ],
+            "hash": "CsYESBbTrqvi4tYUKrMhp6yo6VHah4LEZSjhwGDrnqxP",
+            "nonce": 271530504000007,
+            "priority_fee": 0,
+            "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+            "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+          }
+        },
+        {
+          "step": "f4: stranger over-funds g2 with 1.05 N",
+          "hash": "CoJjDVTgXGX7HF4QXAkb4h3VmvsDQc4QNz2gUEc6YSbo",
+          "transaction": {
+            "actions": [
+              {
+                "TransferToGasKey": {
+                  "deposit": "1050000000000000000000000",
+                  "public_key": "ed25519:96uYsLXJQPqZuVeJNi6mhTbk7fQtYL5XPy3AbwWDj7Xc"
+                }
+              }
+            ],
+            "hash": "CoJjDVTgXGX7HF4QXAkb4h3VmvsDQc4QNz2gUEc6YSbo",
+            "nonce": 271530511000003,
+            "priority_fee": 0,
+            "public_key": "ed25519:H3nJNAkoozvuXN4qqXiVbNFg3aKKCJP1GXt71yah5vDm",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+            "signer_id": "gk0s1791119032.ntt-fund5-1790550946.testnet"
+          }
+        },
+        {
+          "step": "f7: AddKey(g1) again while it exists (1.6.0's same-key refill)",
+          "hash": "65PBubeQJjhNj93co3po6d6KFWjfC27sPq1qa5juRwLC",
+          "transaction": {
+            "actions": [
+              {
+                "AddKey": {
+                  "access_key": {
+                    "nonce": 0,
+                    "permission": {
+                      "GasKeyFunctionCall": {
+                        "allowance": null,
+                        "balance": "0",
+                        "method_names": [
+                          "ft_balance_of",
+                          "ft_transfer_call"
+                        ],
+                        "num_nonces": 4,
+                        "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+                      }
+                    }
+                  },
+                  "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy"
+                }
+              }
+            ],
+            "hash": "65PBubeQJjhNj93co3po6d6KFWjfC27sPq1qa5juRwLC",
+            "nonce": 271530504000013,
+            "priority_fee": 0,
+            "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+            "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+          }
+        },
+        {
+          "step": "f7: batch [DeleteKey(c1 plain), AddKey(c1 as gas key, 4 lanes)]",
+          "hash": "5GoTpWaZPBD4ZTm1MRRK5Z8BDDFj6C5o9TmiYxUCSmG6",
+          "transaction": {
+            "actions": [
+              {
+                "DeleteKey": {
+                  "public_key": "ed25519:8bjhA9xNZjTyNPpdfbH5LJL29JvtkxbEbjDtKYbRRemg"
+                }
+              },
+              {
+                "AddKey": {
+                  "access_key": {
+                    "nonce": 0,
+                    "permission": {
+                      "GasKeyFunctionCall": {
+                        "allowance": null,
+                        "balance": "0",
+                        "method_names": [
+                          "ft_balance_of",
+                          "ft_transfer_call"
+                        ],
+                        "num_nonces": 4,
+                        "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+                      }
+                    }
+                  },
+                  "public_key": "ed25519:8bjhA9xNZjTyNPpdfbH5LJL29JvtkxbEbjDtKYbRRemg"
+                }
+              }
+            ],
+            "hash": "5GoTpWaZPBD4ZTm1MRRK5Z8BDDFj6C5o9TmiYxUCSmG6",
+            "nonce": 271530504000014,
+            "priority_fee": 0,
+            "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+            "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+          }
+        },
+        {
+          "step": "f7: stranger funds the converted key 0.05 N",
+          "hash": "4H5NBNXSs4ekrLqoqoBVAkY5Gv3VDcfKesGWLC9Cd9F3",
+          "transaction": {
+            "actions": [
+              {
+                "TransferToGasKey": {
+                  "deposit": "50000000000000000000000",
+                  "public_key": "ed25519:8bjhA9xNZjTyNPpdfbH5LJL29JvtkxbEbjDtKYbRRemg"
+                }
+              }
+            ],
+            "hash": "4H5NBNXSs4ekrLqoqoBVAkY5Gv3VDcfKesGWLC9Cd9F3",
+            "nonce": 271530511000004,
+            "priority_fee": 0,
+            "public_key": "ed25519:H3nJNAkoozvuXN4qqXiVbNFg3aKKCJP1GXt71yah5vDm",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+            "signer_id": "gk0s1791119032.ntt-fund5-1790550946.testnet"
+          }
+        },
+        {
+          "step": "g2: top g1 up to 0.65 N",
+          "hash": "dwJW3F1K6c2LW7cg8JHXAgeHk9RGKZconxE3z2ihXjC",
+          "transaction": {
+            "actions": [
+              {
+                "TransferToGasKey": {
+                  "deposit": "154768397321925800000000",
+                  "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy"
+                }
+              }
+            ],
+            "hash": "dwJW3F1K6c2LW7cg8JHXAgeHk9RGKZconxE3z2ihXjC",
+            "nonce": 271530504000016,
+            "priority_fee": 0,
+            "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+            "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+            "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+          }
+        }
+      ]
+    }
+  },
+  "views": {
+    "g1_after_install": {
+      "block_hash": "FqztE7ENNMNVgPatu2VFxVpe7rtccyMfyFywueYkKg5W",
+      "block_height": 271530548,
+      "nonce": 0,
+      "permission": {
+        "GasKeyFunctionCall": {
+          "allowance": null,
+          "balance": "0",
+          "method_names": [
+            "ft_balance_of",
+            "ft_transfer_call"
+          ],
+          "num_nonces": 4,
+          "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+        }
+      }
+    },
+    "g1_nonces_after_install": [
+      271530527000000,
+      271530527000000,
+      271530527000000,
+      271530527000000
+    ],
+    "c1_plain_after_install": {
+      "block_hash": "34D5Dn8sjaeJ5MrbsVsr7SFUTejXCvRbHQtuX1GeRw4F",
+      "block_height": 271530549,
+      "nonce": 271530545000000,
+      "permission": {
+        "FunctionCall": {
+          "allowance": "250000000000000000000000",
+          "method_names": [
+            "ft_balance_of",
+            "ft_transfer_call"
+          ],
+          "receiver_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+        }
+      }
+    }
+  },
+  "txs": [
+    {
+      "step": "setup: create TA stand-in",
+      "hash": "8pXy1tHKQU5AgfBDXgPm7G1kDq6RHH5JAYUEQFkbu6Do",
+      "kind": "V0",
+      "signer": "ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:Ds8riux1RzkWR68iXMWZunWgkjAXxjtVBHGB9f3pLVBt",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "BrcABCUsUzFy7qp5t7sQi7WwDz8zqgbXFzTsiSY8A7gg",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/8pXy1tHKQU5AgfBDXgPm7G1kDq6RHH5JAYUEQFkbu6Do"
+    },
+    {
+      "step": "setup: create stranger",
+      "hash": "4GHyK9v9w7fY86fAKkADTQiQVmtJpi1vr1GifNFeXuux",
+      "kind": "V0",
+      "signer": "ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:Ds8riux1RzkWR68iXMWZunWgkjAXxjtVBHGB9f3pLVBt",
+      "nonce_index": null,
+      "receiver": "gk0s1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "4U395gKpM3MCSLZnVAdZJKDry1UC9LJAADjdXndwfA5o",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/4GHyK9v9w7fY86fAKkADTQiQVmtJpi1vr1GifNFeXuux"
+    },
+    {
+      "step": "setup: deploy gas_burner on the TA stand-in",
+      "hash": "566pbEFZGapPg2JnDmVY3NosrUhcx1MEDCc8yop7bCi1",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "H641PPaUemaM4NMbWjLLMot5WrWwpUDm29fAXFeuMDyg",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/566pbEFZGapPg2JnDmVY3NosrUhcx1MEDCc8yop7bCi1"
+    },
+    {
+      "step": "f1/f5: AddKey gas key, 4 lanes, allowance None",
+      "hash": "AMxeZyS3KK58XefTuiqaNPsqZdn8WjAuiLbz1DTNoS4",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "8Kw5CWPGBNLucZRvscKZCAQquqbojgk9jiPmN9pcdyj6",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/AMxeZyS3KK58XefTuiqaNPsqZdn8WjAuiLbz1DTNoS4"
+    },
+    {
+      "step": "f5: AddKey gas key, 1 lane",
+      "hash": "2dmqPJa88LVfZMrNX7L7g8kuPQ3hx2vfRNBpDTJ1Ki1N",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "EbRGK5VUTnLMdNEqSD7Nt1Rti7bZEbfiv9tfug6ubod3",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/2dmqPJa88LVfZMrNX7L7g8kuPQ3hx2vfRNBpDTJ1Ki1N"
+    },
+    {
+      "step": "f5: AddKey gas key, 16 lanes",
+      "hash": "61EhtVzUPFqsGJPVXreD91xTX1ee7EF8tk6eLLKi2mHy",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "HZqEgipLxz55uhHdbHg4pH8a33VD73reNwAn14Ygae7p",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/61EhtVzUPFqsGJPVXreD91xTX1ee7EF8tk6eLLKi2mHy"
+    },
+    {
+      "step": "f5/f1: AddKey plain FC key (allowance 0.25 N), the 1.6.0 automation-key shape",
+      "hash": "V6Fs1YzioqPjYgeaVmWvffUW5ep74mmcvqb9E3UbucK",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "8cKmXoi8DqodqrCBGSrHbvPX4P4rDtpaBytq1ZEhdQXf",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/V6Fs1YzioqPjYgeaVmWvffUW5ep74mmcvqb9E3UbucK"
+    },
+    {
+      "step": "f2: TransferToGasKey 0.2 N from the account's own full key",
+      "hash": "CXqKnfvns3j9LLMcnyNpGf715mmdJG9X82H4ZFuEbuG4",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "9RBd49yEiGumXiZkAKJjpErt2BzP8sZ8QcmpdDZ2bpKk",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/CXqKnfvns3j9LLMcnyNpGf715mmdJG9X82H4ZFuEbuG4"
+    },
+    {
+      "step": "f2: V1 fire, 150 TGas, key balance 0.2 N",
+      "hash": "J8cr2WjGuA5Hr8PvqKezPouJRicDr6h2UrdvQ1cR4Sfe",
+      "kind": "V1",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy",
+      "nonce_index": 0,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "2VguvxYxqNhTWf5HHVLXrAXccs3yk6zwtXmLUrHbKgy4",
+      "status": {
+        "SuccessValue": "IjEwMDAi"
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/J8cr2WjGuA5Hr8PvqKezPouJRicDr6h2UrdvQ1cR4Sfe"
+    },
+    {
+      "step": "f2: V1 fire that burns 90% of 50 TGas (gas_burner.ft_transfer_call)",
+      "hash": "CrKLoN8VFyBue6qPPiHSxuVqrqtexsuHBALBKSRm1XmD",
+      "kind": "V1",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy",
+      "nonce_index": 1,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "65A8ooXMZsR4foSSKCg3NJg6vwSsxpwMDZ1FBNyvFadt",
+      "status": {
+        "SuccessValue": "IjAi"
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/CrKLoN8VFyBue6qPPiHSxuVqrqtexsuHBALBKSRm1XmD"
+    },
+    {
+      "step": "f1: V0 fire with the plain FC key, 100 TGas (allowance contrast)",
+      "hash": "Hm11jdWJRddCgM4wkx3hqQGUQGMdRX4u39xdyzrAzitQ",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:8bjhA9xNZjTyNPpdfbH5LJL29JvtkxbEbjDtKYbRRemg",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "6Y9XwaFKnfxkwqVGuu9Msc6HggupYFYcvzs3XdEJLafu",
+      "status": {
+        "SuccessValue": "IjEwMDAi"
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/Hm11jdWJRddCgM4wkx3hqQGUQGMdRX4u39xdyzrAzitQ"
+    },
+    {
+      "step": "f3: stranger -> TA TransferToGasKey(g1, 0.3 N)",
+      "hash": "AMHSCzTJKQWUSKHKkEfRikGUvbjAYBtmZ7BBzz7LJJK4",
+      "kind": "V0",
+      "signer": "gk0s1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:H3nJNAkoozvuXN4qqXiVbNFg3aKKCJP1GXt71yah5vDm",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "92KNYW4L6y5BhUumniiR3dBoxGiEMrVSB4RS2wDRUPW8",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/AMHSCzTJKQWUSKHKkEfRikGUvbjAYBtmZ7BBzz7LJJK4"
+    },
+    {
+      "step": "f3: stranger -> TA TransferToGasKey to a PLAIN key (c1)",
+      "hash": "8TS7iTwQE1cf5JP53p1NVA8mweVZd6qAWXm9qtVRp45r",
+      "kind": "V0",
+      "signer": "gk0s1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:H3nJNAkoozvuXN4qqXiVbNFg3aKKCJP1GXt71yah5vDm",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "FPixkdsKRVPuXjZbQ8jbMtmdy54DcpLr4fYdnzyqj9sx",
+      "status": {
+        "Failure": {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "GasKeyDoesNotExist": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "public_key": "ed25519:8bjhA9xNZjTyNPpdfbH5LJL29JvtkxbEbjDtKYbRRemg"
+              }
+            }
+          }
+        }
+      },
+      "receipt_failures": [
+        {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "GasKeyDoesNotExist": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "public_key": "ed25519:8bjhA9xNZjTyNPpdfbH5LJL29JvtkxbEbjDtKYbRRemg"
+              }
+            }
+          }
+        }
+      ],
+      "explorer": "https://testnet.nearblocks.io/txns/8TS7iTwQE1cf5JP53p1NVA8mweVZd6qAWXm9qtVRp45r"
+    },
+    {
+      "step": "f4: AddKey g2 (gas key, 1 lane)",
+      "hash": "CsYESBbTrqvi4tYUKrMhp6yo6VHah4LEZSjhwGDrnqxP",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "2Sv17gF8Li7eQ1k8oupAyKhJziBFteiAbTff8K7irjZL",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/CsYESBbTrqvi4tYUKrMhp6yo6VHah4LEZSjhwGDrnqxP"
+    },
+    {
+      "step": "f4: stranger over-funds g2 with 1.05 N",
+      "hash": "CoJjDVTgXGX7HF4QXAkb4h3VmvsDQc4QNz2gUEc6YSbo",
+      "kind": "V0",
+      "signer": "gk0s1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:H3nJNAkoozvuXN4qqXiVbNFg3aKKCJP1GXt71yah5vDm",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "E5FcpDSk83DV6kqDf1hasgwafJf4MQmgYV1MPjA8X1ra",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/CoJjDVTgXGX7HF4QXAkb4h3VmvsDQc4QNz2gUEc6YSbo"
+    },
+    {
+      "step": "f4: DeleteKey(g2) at 1.05 N",
+      "hash": "9c9dGZN7KZ1KE7uWDMib8KM7naKWM5D7TmKYxaFikKKp",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "B2XdjoVgQkeUKa4uDPYwCLNNX7c9bRkHofcc8D6kCo4C",
+      "status": {
+        "Failure": {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "GasKeyBalanceTooHigh": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "balance": "1050000000000000000000000",
+                "public_key": "ed25519:96uYsLXJQPqZuVeJNi6mhTbk7fQtYL5XPy3AbwWDj7Xc"
+              }
+            }
+          }
+        }
+      },
+      "receipt_failures": [
+        {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "GasKeyBalanceTooHigh": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "balance": "1050000000000000000000000",
+                "public_key": "ed25519:96uYsLXJQPqZuVeJNi6mhTbk7fQtYL5XPy3AbwWDj7Xc"
+              }
+            }
+          }
+        }
+      ],
+      "explorer": "https://testnet.nearblocks.io/txns/9c9dGZN7KZ1KE7uWDMib8KM7naKWM5D7TmKYxaFikKKp"
+    },
+    {
+      "step": "f4: batch [AddKey(gn), DeleteKey(g2)] at 1.05 N",
+      "hash": "EL3AZGa9arnrJ8JuwKofRzFD3RzzUPYot5HhkD8yKFgg",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "Dzcjqz1BZWLQSWmzkh8sqkMuJLNSt3SbPmQQZHQd3nRW",
+      "status": {
+        "Failure": {
+          "ActionError": {
+            "index": 1,
+            "kind": {
+              "GasKeyBalanceTooHigh": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "balance": "1050000000000000000000000",
+                "public_key": "ed25519:96uYsLXJQPqZuVeJNi6mhTbk7fQtYL5XPy3AbwWDj7Xc"
+              }
+            }
+          }
+        }
+      },
+      "receipt_failures": [
+        {
+          "ActionError": {
+            "index": 1,
+            "kind": {
+              "GasKeyBalanceTooHigh": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "balance": "1050000000000000000000000",
+                "public_key": "ed25519:96uYsLXJQPqZuVeJNi6mhTbk7fQtYL5XPy3AbwWDj7Xc"
+              }
+            }
+          }
+        }
+      ],
+      "explorer": "https://testnet.nearblocks.io/txns/EL3AZGa9arnrJ8JuwKofRzFD3RzzUPYot5HhkD8yKFgg"
+    },
+    {
+      "step": "f4: batch [DeleteKey(g2), AddKey(gn)] at 1.05 N",
+      "hash": "9tJxccvHGjM26SRabDyp2MRsKBkQTSAC1s2aoCteZo2d",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "5pArJMd48B42qDd6cfGgc2uWbGqLkwsQerfQ3p1WDryG",
+      "status": {
+        "Failure": {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "GasKeyBalanceTooHigh": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "balance": "1050000000000000000000000",
+                "public_key": "ed25519:96uYsLXJQPqZuVeJNi6mhTbk7fQtYL5XPy3AbwWDj7Xc"
+              }
+            }
+          }
+        }
+      },
+      "receipt_failures": [
+        {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "GasKeyBalanceTooHigh": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "balance": "1050000000000000000000000",
+                "public_key": "ed25519:96uYsLXJQPqZuVeJNi6mhTbk7fQtYL5XPy3AbwWDj7Xc"
+              }
+            }
+          }
+        }
+      ],
+      "explorer": "https://testnet.nearblocks.io/txns/9tJxccvHGjM26SRabDyp2MRsKBkQTSAC1s2aoCteZo2d"
+    },
+    {
+      "step": "f4: the undeletable key still signs a V1 fire",
+      "hash": "EUFcWc5DzTtNwjTzDUbYVGHJfUkMprV3xNs8yVRwkxWd",
+      "kind": "V1",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:96uYsLXJQPqZuVeJNi6mhTbk7fQtYL5XPy3AbwWDj7Xc",
+      "nonce_index": 0,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "FPinUfcjsvsFXLtmQd1t6sKwwdNboAQCmLGdR5Z1YYK5",
+      "status": {
+        "SuccessValue": "IjEwMDAi"
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/EUFcWc5DzTtNwjTzDUbYVGHJfUkMprV3xNs8yVRwkxWd"
+    },
+    {
+      "step": "f4: WithdrawFromGasKey(g2) down to 0.01 N (full-access key only)",
+      "hash": "394dvZ5msQu1V8U94Jo7tMfij3DkvQ4fSDP43Dy7qcdZ",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "H1LAjgvxr8gBTHA47GH6w5Y3gu3XnxtjrErAvCyWDkQs",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/394dvZ5msQu1V8U94Jo7tMfij3DkvQ4fSDP43Dy7qcdZ"
+    },
+    {
+      "step": "f4: DeleteKey(g2) at 0.01 N (burns it)",
+      "hash": "5hzcnneHA39yyn3PB5VMtak2JBKMfWCihz3fESmTc8GC",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "2xpe3RPyYTDnME5o3ofjkCKcYHrKkESoAgbMT3FbYAh1",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/5hzcnneHA39yyn3PB5VMtak2JBKMfWCihz3fESmTc8GC"
+    },
+    {
+      "step": "f7: AddKey(g1) again while it exists (1.6.0's same-key refill)",
+      "hash": "65PBubeQJjhNj93co3po6d6KFWjfC27sPq1qa5juRwLC",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "8nbrSxX3tGvL5JZGKgWuDdyX4GTiZnYJdEQMBHeqjGo8",
+      "status": {
+        "Failure": {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "AddKeyAlreadyExists": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy"
+              }
+            }
+          }
+        }
+      },
+      "receipt_failures": [
+        {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "AddKeyAlreadyExists": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+                "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy"
+              }
+            }
+          }
+        }
+      ],
+      "explorer": "https://testnet.nearblocks.io/txns/65PBubeQJjhNj93co3po6d6KFWjfC27sPq1qa5juRwLC"
+    },
+    {
+      "step": "f7: batch [DeleteKey(c1 plain), AddKey(c1 as gas key, 4 lanes)]",
+      "hash": "5GoTpWaZPBD4ZTm1MRRK5Z8BDDFj6C5o9TmiYxUCSmG6",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "EEM1ssorFJuHVBaHtxhbKRg8tny6MFpLX1ziw2zbsVW4",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/5GoTpWaZPBD4ZTm1MRRK5Z8BDDFj6C5o9TmiYxUCSmG6"
+    },
+    {
+      "step": "f7: stranger funds the converted key 0.05 N",
+      "hash": "4H5NBNXSs4ekrLqoqoBVAkY5Gv3VDcfKesGWLC9Cd9F3",
+      "kind": "V0",
+      "signer": "gk0s1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:H3nJNAkoozvuXN4qqXiVbNFg3aKKCJP1GXt71yah5vDm",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "3JcqLx2F6QuDxeff1p1CE6oDuR4Hfu7ykzyikMhGGrYx",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/4H5NBNXSs4ekrLqoqoBVAkY5Gv3VDcfKesGWLC9Cd9F3"
+    },
+    {
+      "step": "f7: V1 fire signed by the converted key",
+      "hash": "F3DwYfGLzpiFuWnsEebz1oM1dJZbwGuLiwzngcmCYh7p",
+      "kind": "V1",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:8bjhA9xNZjTyNPpdfbH5LJL29JvtkxbEbjDtKYbRRemg",
+      "nonce_index": 0,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "J7M3Tf5VZdULviquCatdZ4ChcjEvjkhfTtQp9hYJ6BMU",
+      "status": {
+        "SuccessValue": "IjEwMDAi"
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/F3DwYfGLzpiFuWnsEebz1oM1dJZbwGuLiwzngcmCYh7p"
+    },
+    {
+      "step": "f7: reverse batch [DeleteKey(c1 gas), AddKey(c1 plain)] (burns the float)",
+      "hash": "B3NtD2LEfUGVcJWpVBfXz5XAwfPJjUQXnHvDLpJP4jAf",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "WP3xRZsmLEEqx71gPNMsFQkh9nDFFQtAPdaemLHMQmq",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/B3NtD2LEfUGVcJWpVBfXz5XAwfPJjUQXnHvDLpJP4jAf"
+    },
+    {
+      "step": "g2: top g1 up to 0.65 N",
+      "hash": "dwJW3F1K6c2LW7cg8JHXAgeHk9RGKZconxE3z2ihXjC",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "94Df6t4r6vjUAJVMJkmnLG7UrBM9iFxUFz6VkJQMoLY2",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/dwJW3F1K6c2LW7cg8JHXAgeHk9RGKZconxE3z2ihXjC"
+    },
+    {
+      "step": "g2: concurrent lane 0",
+      "hash": "BGW5RqqVNXqaax8ZJYSQTsJ65rY2dn7gcgNzihjd9S6A",
+      "kind": "V1",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy",
+      "nonce_index": 0,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "7RUZ2Lt5BLocNayse4iSHJbYLKvAHWvwrEXfQzzcXpAF",
+      "status": {
+        "SuccessValue": "IjEwMDAi"
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/BGW5RqqVNXqaax8ZJYSQTsJ65rY2dn7gcgNzihjd9S6A"
+    },
+    {
+      "step": "g2: concurrent lane 1",
+      "hash": "H5wXdwJRK5yDRLh1gxsPLcm5Rg4PB4sR4fngqt9rDkXu",
+      "kind": "V1",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy",
+      "nonce_index": 1,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "G8r7HSwLXHyx9f6sw6nnHXhvHQrUW6St6c3XTwmdns7C",
+      "status": {
+        "SuccessValue": "IjEwMDAi"
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/H5wXdwJRK5yDRLh1gxsPLcm5Rg4PB4sR4fngqt9rDkXu"
+    },
+    {
+      "step": "g2: concurrent lane 2",
+      "hash": "E3EHDudJJ4t72thMbFHHmv7SW6A2Q8YSLhdgmFGU3izT",
+      "kind": "V1",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy",
+      "nonce_index": 2,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "G8r7HSwLXHyx9f6sw6nnHXhvHQrUW6St6c3XTwmdns7C",
+      "status": {
+        "SuccessValue": "IjEwMDAi"
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/E3EHDudJJ4t72thMbFHHmv7SW6A2Q8YSLhdgmFGU3izT"
+    },
+    {
+      "step": "cleanup: WithdrawFromGasKey(g1)",
+      "hash": "GfbZbXivi1ies4DUNXaicrJSZ6H5mX4gqyprD5Xj8c8b",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "H4tUWrTCoWQLXxooU8WP4f5LwHzSHx71JcxCQeQcgSQG",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/GfbZbXivi1ies4DUNXaicrJSZ6H5mX4gqyprD5Xj8c8b"
+    },
+    {
+      "step": "cleanup: delete TA stand-in -> payer",
+      "hash": "9sLUxZMQ7yNLUcrrRVy7nxW2n2f6oD16N2pzoLDRAAuD",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "receiver": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "E3d2FsQntMaa9VNWwuUB33SAstRQ3s9j2GiqMY3ER1Tw",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [
+        {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "AccountDoesNotExist": {
+                "account_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+              }
+            }
+          }
+        }
+      ],
+      "explorer": "https://testnet.nearblocks.io/txns/9sLUxZMQ7yNLUcrrRVy7nxW2n2f6oD16N2pzoLDRAAuD"
+    },
+    {
+      "step": "cleanup: delete stranger -> payer",
+      "hash": "FgFWgSxgUJ4vZCALN1VhEmG5LyqMy5e8M2bZnKnzT9Cm",
+      "kind": "V0",
+      "signer": "gk0s1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:H3nJNAkoozvuXN4qqXiVbNFg3aKKCJP1GXt71yah5vDm",
+      "nonce_index": null,
+      "receiver": "gk0s1791119032.ntt-fund5-1790550946.testnet",
+      "block_hash": "88MmYx3aJvRTVsBESn1goFiEhBtwnFYFycaEvWP2sfR8",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [
+        {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "AccountDoesNotExist": {
+                "account_id": "gk0s1791119032.ntt-fund5-1790550946.testnet"
+              }
+            }
+          }
+        }
+      ],
+      "explorer": "https://testnet.nearblocks.io/txns/FgFWgSxgUJ4vZCALN1VhEmG5LyqMy5e8M2bZnKnzT9Cm"
+    },
+    {
+      "step": "v0: create account",
+      "hash": "FnzknxkhUCrVPycgHSKY4s5hMK8gh326P7GPnTYPqDxA",
+      "kind": "V0",
+      "signer": "ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:Ds8riux1RzkWR68iXMWZunWgkjAXxjtVBHGB9f3pLVBt",
+      "nonce_index": null,
+      "receiver": "gk0v1791130689.ntt-fund5-1790550946.testnet",
+      "block_hash": "DmNiTPc63ZNwV28Pa64nuzStDnK6Xer4WLZPJR8oXGqs",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/FnzknxkhUCrVPycgHSKY4s5hMK8gh326P7GPnTYPqDxA"
+    },
+    {
+      "step": "v0: create account",
+      "hash": "4fHARv5bYcvB6y6SUQtWePgTVUekpFUb1UX3vSjST569",
+      "kind": "V0",
+      "signer": "ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:Ds8riux1RzkWR68iXMWZunWgkjAXxjtVBHGB9f3pLVBt",
+      "nonce_index": null,
+      "receiver": "gk0w1791130689.ntt-fund5-1790550946.testnet",
+      "block_hash": "fknEhd8eBVwGCZrtsCZGxbjAjc8bU8f27VXiCqzwjDC",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/4fHARv5bYcvB6y6SUQtWePgTVUekpFUb1UX3vSjST569"
+    },
+    {
+      "step": "v0: AddKey gas key",
+      "hash": "G64ZdPKPNPd6ytZcfG6DowjDc7T7jUaPAsJjGkdcYVUW",
+      "kind": "V0",
+      "signer": "gk0v1791130689.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:C12McQw4raf1x2r7DrWo6NAkmsFrTVZSyi6ZcAKsny7v",
+      "nonce_index": null,
+      "receiver": "gk0v1791130689.ntt-fund5-1790550946.testnet",
+      "block_hash": "3eP6FJcV9LPYw3koVQWanNPgsBqMLTWcTtn6ciCZSCpk",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/G64ZdPKPNPd6ytZcfG6DowjDc7T7jUaPAsJjGkdcYVUW"
+    },
+    {
+      "step": "v0: TransferToGasKey from the account's own full key",
+      "hash": "HzVfwjyL7A3awUc7ZGxd5Z7WdmfXafxUToABq8XMSsEx",
+      "kind": "V0",
+      "signer": "gk0v1791130689.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:C12McQw4raf1x2r7DrWo6NAkmsFrTVZSyi6ZcAKsny7v",
+      "nonce_index": null,
+      "receiver": "gk0v1791130689.ntt-fund5-1790550946.testnet",
+      "block_hash": "4Gi1XPSKecKEC5nBhMJGAY9nZjuj8WH9urijKP9KGWNt",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/HzVfwjyL7A3awUc7ZGxd5Z7WdmfXafxUToABq8XMSsEx"
+    },
+    {
+      "step": "v0: TransferToGasKey from a stranger (the top-up service's shape)",
+      "hash": "6EE7mXN68s3j3Ehm5KLNuEu4bKuqpb5NoP8tupeVdw1t",
+      "kind": "V0",
+      "signer": "gk0w1791130689.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:23PkagVVZpzofifjeX7VFkjWovqZevjPQcPbFLhDb2av",
+      "nonce_index": null,
+      "receiver": "gk0v1791130689.ntt-fund5-1790550946.testnet",
+      "block_hash": "7MY7cbE5UVYPcjHtBZJMB1MUomwyMmuZyi8nnQQFrEbX",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/6EE7mXN68s3j3Ehm5KLNuEu4bKuqpb5NoP8tupeVdw1t"
+    },
+    {
+      "step": "v0: cleanup withdraw",
+      "hash": "73M4pQ3nChx5cFbZfaGcGDMrdEPoufBCv41MmtMK7vgP",
+      "kind": "V0",
+      "signer": "gk0v1791130689.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:C12McQw4raf1x2r7DrWo6NAkmsFrTVZSyi6ZcAKsny7v",
+      "nonce_index": null,
+      "receiver": "gk0v1791130689.ntt-fund5-1790550946.testnet",
+      "block_hash": "BntunCnCNWpxeugCLiKHChcvt5SJZBGExJn3rh2GTWNS",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [],
+      "explorer": "https://testnet.nearblocks.io/txns/73M4pQ3nChx5cFbZfaGcGDMrdEPoufBCv41MmtMK7vgP"
+    },
+    {
+      "step": "v0: cleanup delete",
+      "hash": "BTHBqQE9h5FiBpJ1NJmAqWQiuws2Wh6Q99Zbh5zUBFKq",
+      "kind": "V0",
+      "signer": "gk0v1791130689.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:C12McQw4raf1x2r7DrWo6NAkmsFrTVZSyi6ZcAKsny7v",
+      "nonce_index": null,
+      "receiver": "gk0v1791130689.ntt-fund5-1790550946.testnet",
+      "block_hash": "C2RxU1CAjRi9hqYqV7p78wyMMAEib87ppoADKCurQM4D",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [
+        {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "AccountDoesNotExist": {
+                "account_id": "gk0v1791130689.ntt-fund5-1790550946.testnet"
+              }
+            }
+          }
+        }
+      ],
+      "explorer": "https://testnet.nearblocks.io/txns/BTHBqQE9h5FiBpJ1NJmAqWQiuws2Wh6Q99Zbh5zUBFKq"
+    },
+    {
+      "step": "v0: cleanup delete",
+      "hash": "98WiRcQYzP6Yo27o9Li5vr4w9qbiTftmNVLpFXwv3rqU",
+      "kind": "V0",
+      "signer": "gk0w1791130689.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:23PkagVVZpzofifjeX7VFkjWovqZevjPQcPbFLhDb2av",
+      "nonce_index": null,
+      "receiver": "gk0w1791130689.ntt-fund5-1790550946.testnet",
+      "block_hash": "DPxCUr2543z6Mm6Ux9ANF9gZzL8jdowPbUXSuQDSdd3S",
+      "status": {
+        "SuccessValue": ""
+      },
+      "receipt_failures": [
+        {
+          "ActionError": {
+            "index": 0,
+            "kind": {
+              "AccountDoesNotExist": {
+                "account_id": "gk0w1791130689.ntt-fund5-1790550946.testnet"
+              }
+            }
+          }
+        }
+      ],
+      "explorer": "https://testnet.nearblocks.io/txns/98WiRcQYzP6Yo27o9Li5vr4w9qbiTftmNVLpFXwv3rqU"
+    }
+  ],
+  "refused": [
+    {
+      "step": "f1: AddKey gas key WITH an FC allowance",
+      "local_hash": "DC5vaPMoUiZoeFrbtxssSPy7GpPdUcvo2XoEak67TWtk",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:EYKQun9qN3B5vCikQYLDGV94YaTEdcNCzEWd8miqBM7U",
+      "nonce_index": null,
+      "rpc_error": {
+        "name": "HANDLER_ERROR",
+        "cause": {
+          "info": {},
+          "name": "INVALID_TRANSACTION"
+        },
+        "code": -32000,
+        "message": "Server error",
+        "data": {
+          "TxExecutionError": {
+            "InvalidTxError": {
+              "ActionsValidation": "GasKeyFunctionCallAllowanceNotAllowed"
+            }
+          }
+        }
+      },
+      "rpc_error_string": "{\"name\":\"HANDLER_ERROR\",\"cause\":{\"info\":{},\"name\":\"INVALID_TRANSACTION\"},\"code\":-32000,\"message\":\"Server error\",\"data\":{\"TxExecutionError\":{\"InvalidTxError\":{\"ActionsValidation\":\"GasKeyFunctionCallAllowanceNotAllowed\"}}}}",
+      "signed_tx_base64": "KwAAAGdrMHQxNzkxMTE5MDMyLm50dC1mdW5kNS0xNzkwNTUwOTQ2LnRlc3RuZXQAyS3BAFFVt555vzRXFE86QgnTcfcpGNoxDYUVZFiPVfcCkjyf9PYAACsAAABnazB0MTc5MTExOTAzMi5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV02+DMP61CmD2Owj30mqr1VajBji6hh+88SovD+HppRqoBAAAABQAuXE8Z/6SRl1dOjSaDb4bscw3RqKALuB0Ik4rXyTDk2gAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAEAAEAAEBoO7PzhvA0AAAAAAAAKwAAAGdrMHQxNzkxMTE5MDMyLm50dC1mdW5kNS0xNzkwNTUwOTQ2LnRlc3RuZXQCAAAADQAAAGZ0X2JhbGFuY2Vfb2YQAAAAZnRfdHJhbnNmZXJfY2FsbAC7f/ygdwH9RdQfGJ4+GHFhqypqjfL23bNPSG4lF6b5X1VoZeyVu0xCIs9sMbM8UlfIozXWSiKMbyF+hRuAgWYH"
+    },
+    {
+      "step": "f2: V1 fire, 300 TGas, key balance 0 (account holds ~1.5 N)",
+      "local_hash": "968tHikDmejJd1S7pPiTNxpEXQwNBdKGt1ZdjHdys4Qa",
+      "kind": "V1",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy",
+      "nonce_index": 0,
+      "rpc_error": {
+        "name": "HANDLER_ERROR",
+        "cause": {
+          "info": {},
+          "name": "INVALID_TRANSACTION"
+        },
+        "code": -32000,
+        "message": "Server error",
+        "data": {
+          "TxExecutionError": {
+            "InvalidTxError": {
+              "NotEnoughGasKeyBalance": {
+                "balance": "0",
+                "cost": "300918961371568600000000",
+                "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+              }
+            }
+          }
+        }
+      },
+      "rpc_error_string": "{\"name\":\"HANDLER_ERROR\",\"cause\":{\"info\":{},\"name\":\"INVALID_TRANSACTION\"},\"code\":-32000,\"message\":\"Server error\",\"data\":{\"TxExecutionError\":{\"InvalidTxError\":{\"NotEnoughGasKeyBalance\":{\"balance\":\"0\",\"cost\":\"300918961371568600000000\",\"signer_id\":\"gk0t1791119032.ntt-fund5-1790550946.testnet\"}}}}}",
+      "signed_tx_base64": "ASsAAABnazB0MTc5MTExOTAzMi5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV0AC5cTxn/pJGXV06NJoNvhuxzDdGooAu4HQiTitfJMOTaAcGFm6D09gAAAAArAAAAZ2swdDE3OTExMTkwMzIubnR0LWZ1bmQ1LTE3OTA1NTA5NDYudGVzdG5ldEpkyVLXbTJCNVDcZX5SAgxd/GAmxK/Pq/LhCoJ7U8dRAQAAAAINAAAAZnRfYmFsYW5jZV9vZhoAAAB7ImFjY291bnRfaWQiOiJhLnRlc3RuZXQifQDAbjHZEAEAAAAAAAAAAAAAAAAAAAAAAAAAls0GjGWPEUqU959f6Iu27SOEz/VAP1Sgt4SCmLdRPsDUudxVmtvoJPT0KJ4Cm/CY1t+clONOp5oNQkZkB1+5Aw=="
+    },
+    {
+      "step": "f2: V1 fire, 300 TGas, key balance 0.2 N (< one prepay)",
+      "local_hash": "JAUYWF861GDUAV2wLYq2Ld97ZRw2kXkvKmwwbu9LGXDu",
+      "kind": "V1",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:47yPmq2AQMk1YTXvawUw2MjegFNpCReA2qba76c6aPEy",
+      "nonce_index": 0,
+      "rpc_error": {
+        "name": "HANDLER_ERROR",
+        "cause": {
+          "info": {},
+          "name": "INVALID_TRANSACTION"
+        },
+        "code": -32000,
+        "message": "Server error",
+        "data": {
+          "TxExecutionError": {
+            "InvalidTxError": {
+              "NotEnoughGasKeyBalance": {
+                "balance": "200000000000000000000000",
+                "cost": "300918961371568600000000",
+                "signer_id": "gk0t1791119032.ntt-fund5-1790550946.testnet"
+              }
+            }
+          }
+        }
+      },
+      "rpc_error_string": "{\"name\":\"HANDLER_ERROR\",\"cause\":{\"info\":{},\"name\":\"INVALID_TRANSACTION\"},\"code\":-32000,\"message\":\"Server error\",\"data\":{\"TxExecutionError\":{\"InvalidTxError\":{\"NotEnoughGasKeyBalance\":{\"balance\":\"200000000000000000000000\",\"cost\":\"300918961371568600000000\",\"signer_id\":\"gk0t1791119032.ntt-fund5-1790550946.testnet\"}}}}}",
+      "signed_tx_base64": "ASsAAABnazB0MTc5MTExOTAzMi5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV0AC5cTxn/pJGXV06NJoNvhuxzDdGooAu4HQiTitfJMOTaAcGFm6D09gAAAAArAAAAZ2swdDE3OTExMTkwMzIubnR0LWZ1bmQ1LTE3OTA1NTA5NDYudGVzdG5ldKB3SsbCDLgixvkNe0JKSQiMbKMhw4zvFmBR9PnAnktTAQAAAAINAAAAZnRfYmFsYW5jZV9vZhoAAAB7ImFjY291bnRfaWQiOiJhLnRlc3RuZXQifQDAbjHZEAEAAAAAAAAAAAAAAAAAAAAAAAAAN75pUMVhgIEPtLE+G2hdG0rCe1BaEj5OnDRqnrNgrfxVxnE30yfzmlNMj3lm6wjbXHuM62oWhzxXcVqV64EsAg=="
+    },
+    {
+      "step": "f7: V0 tx signed by the converted key",
+      "local_hash": "5rA2d77Ai3J3B8CzUtVJ6oxByG15SZNLKAn9yn8hW5Wy",
+      "kind": "V0",
+      "signer": "gk0t1791119032.ntt-fund5-1790550946.testnet",
+      "public_key": "ed25519:8bjhA9xNZjTyNPpdfbH5LJL29JvtkxbEbjDtKYbRRemg",
+      "nonce_index": null,
+      "rpc_error": {
+        "name": "HANDLER_ERROR",
+        "cause": {
+          "info": {},
+          "name": "INVALID_TRANSACTION"
+        },
+        "code": -32000,
+        "message": "Server error",
+        "data": {
+          "TxExecutionError": {
+            "InvalidTxError": {
+              "InvalidNonceIndex": {
+                "num_nonces": 4,
+                "tx_nonce_index": null
+              }
+            }
+          }
+        }
+      },
+      "rpc_error_string": "{\"name\":\"HANDLER_ERROR\",\"cause\":{\"info\":{},\"name\":\"INVALID_TRANSACTION\"},\"code\":-32000,\"message\":\"Server error\",\"data\":{\"TxExecutionError\":{\"InvalidTxError\":{\"InvalidNonceIndex\":{\"num_nonces\":4,\"tx_nonce_index\":null}}}}}",
+      "signed_tx_base64": "KwAAAGdrMHQxNzkxMTE5MDMyLm50dC1mdW5kNS0xNzkwNTUwOTQ2LnRlc3RuZXQAcOfUEyJvlN4Xpj0r8Oheuly0anEbPj5EEnGVxqOorpNCLq6h9PYAACsAAABnazB0MTc5MTExOTAzMi5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV0T7nQ3KkyeTbFHXMZCyc+EJxCPHdAare/YC3/tJDS41MBAAAAAg0AAABmdF9iYWxhbmNlX29mGgAAAHsiYWNjb3VudF9pZCI6ImEudGVzdG5ldCJ9AOBX60gbAAAAAAAAAAAAAAAAAAAAAAAAABpuxgpkaw8bjFVZFkVbv0AMoDjn3L+bP4BFMcjOyonS+dpkQsidigD1WMWaJ3RLOdy4IoGrCOVRRZvOacecLgY="
+    },
+    {
+      "step": "g2: concurrent lane 3",
+      "local_hash": "GrWXVCCd3jphXtxBeRz9UwCyjbMDgN39HZcuKoBuscho",
+      "kind": "V1",
+      "nonce_index": 3,
+      "rpc_error": {
+        "name": "HANDLER_ERROR",
+        "cause": {
+          "info": {
+            "cause": "NOT_OBSERVED"
+          },
+          "name": "TIMEOUT_ERROR"
+        },
+        "code": -32000,
+        "message": "Server error",
+        "data": "Timeout"
+      },
+      "rpc_error_string": "{\"name\":\"HANDLER_ERROR\",\"cause\":{\"info\":{\"cause\":\"NOT_OBSERVED\"},\"name\":\"TIMEOUT_ERROR\"},\"code\":-32000,\"message\":\"Server error\",\"data\":\"Timeout\"}"
+    }
+  ],
+  "v1_vectors": [
+    {
+      "step": "f2: V1 fire, 150 TGas, key balance 0.2 N",
+      "hash": "J8cr2WjGuA5Hr8PvqKezPouJRicDr6h2UrdvQ1cR4Sfe",
+      "signed_tx_base64": "ASsAAABnazB0MTc5MTExOTAzMi5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV0AC5cTxn/pJGXV06NJoNvhuxzDdGooAu4HQiTitfJMOTaAcGFm6D09gAAAAArAAAAZ2swdDE3OTExMTkwMzIubnR0LWZ1bmQ1LTE3OTA1NTA5NDYudGVzdG5ldOjybySb6AozKaOqm1wVB4ERSiyJTEWSTJzaqIv6KcM1AQAAAAINAAAAZnRfYmFsYW5jZV9vZhoAAAB7ImFjY291bnRfaWQiOiJhLnRlc3RuZXQifQBgt5hsiAAAAAAAAAAAAAAAAAAAAAAAAAAAB13GeewO741Z8vvVlP9uJkIv1wMoOMKKMnj/QmrCzB425q9UOshvdpTquR9hWhMjs4IT6QtKtT0Hnw2kdUZTAw=="
+    },
+    {
+      "step": "f2: V1 fire that burns 90% of 50 TGas (gas_burner.ft_transfer_call)",
+      "hash": "CrKLoN8VFyBue6qPPiHSxuVqrqtexsuHBALBKSRm1XmD",
+      "signed_tx_base64": "ASsAAABnazB0MTc5MTExOTAzMi5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV0AC5cTxn/pJGXV06NJoNvhuxzDdGooAu4HQiTitfJMOTaAcGFm6D09gAAAQArAAAAZ2swdDE3OTExMTkwMzIubnR0LWZ1bmQ1LTE3OTA1NTA5NDYudGVzdG5ldE6BKuB+yufH1RvvPh5n3K/e1phJgcSVsqMvxMKFmmWRAQAAAAIQAAAAZnRfdHJhbnNmZXJfY2FsbDEAAAB7InJlY2VpdmVyX2lkIjoiYS50ZXN0bmV0IiwiYW1vdW50IjoiMSIsIm1zZyI6IiJ9ACA9iHktAAAAAAAAAAAAAAAAAAAAAAAAAAB+8pU3eGEw65/qWVpnLxFW4gmNK2NWU2dIN43ukJll4jPjE37RSrnLqV0otEdlKr32m+2SykSF5R5ajbrnxsUB"
+    },
+    {
+      "step": "f4: the undeletable key still signs a V1 fire",
+      "hash": "EUFcWc5DzTtNwjTzDUbYVGHJfUkMprV3xNs8yVRwkxWd",
+      "signed_tx_base64": "ASsAAABnazB0MTc5MTExOTAzMi5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV0AHhg0TravFMYBQi11nwsB+SMp/zU5xBvH/AGvZpwRtO3AcEwI6X09gAAAAArAAAAZ2swdDE3OTExMTkwMzIubnR0LWZ1bmQ1LTE3OTA1NTA5NDYudGVzdG5ldOJHPHlLGUHQiKe8FYp26x3xxkZkdriRM//5VBAJxPSiAQAAAAINAAAAZnRfYmFsYW5jZV9vZhoAAAB7ImFjY291bnRfaWQiOiJhLnRlc3RuZXQifQDgV+tIGwAAAAAAAAAAAAAAAAAAAAAAAAAAX1lW4bTCttiyIUYcoDCIB42tc3pAbO/cTEbuOwe8ndEs0Sd+4tjFZIfaCc6reXko2zuL1Jv8yVoRG7q0Oa4cAg=="
+    },
+    {
+      "step": "f7: V1 fire signed by the converted key",
+      "hash": "F3DwYfGLzpiFuWnsEebz1oM1dJZbwGuLiwzngcmCYh7p",
+      "signed_tx_base64": "ASsAAABnazB0MTc5MTExOTAzMi5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV0AHDn1BMib5TeF6Y9K/DoXrpctGpxGz4+RBJxlcajqK6TAQH6xaj09gAAAAArAAAAZ2swdDE3OTExMTkwMzIubnR0LWZ1bmQ1LTE3OTA1NTA5NDYudGVzdG5ldMl6FKAbPn5v2XMenVZGhNBPFGA4FXf+0GPj6x+wW/kSAQAAAAINAAAAZnRfYmFsYW5jZV9vZhoAAAB7ImFjY291bnRfaWQiOiJhLnRlc3RuZXQifQDgV+tIGwAAAAAAAAAAAAAAAAAAAAAAAAAAuNQNyIieyLUB2go/RdtArWZ2geU5f/E2x6rfU/zbQEkDLd0V2DZIHAJh+DAw/R7BQvvgepL2rWcbrqfGTvSfDw=="
+    },
+    {
+      "step": "g2: lane 0",
+      "hash": "BGW5RqqVNXqaax8ZJYSQTsJ65rY2dn7gcgNzihjd9S6A",
+      "signed_tx_base64": "ASsAAABnazB0MTc5MTExOTAzMi5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV0AC5cTxn/pJGXV06NJoNvhuxzDdGooAu4HQiTitfJMOTaAcKFm6D09gAAAAArAAAAZ2swdDE3OTExMTkwMzIubnR0LWZ1bmQ1LTE3OTA1NTA5NDYudGVzdG5ldHInlmXqyNfxUZS3er6GyMP7iTSl4rS/8lbETJzSunmpAQAAAAINAAAAZnRfYmFsYW5jZV9vZhoAAAB7ImFjY291bnRfaWQiOiJhLnRlc3RuZXQifQCA9CDmtQAAAAAAAAAAAAAAAAAAAAAAAAAABSWbtnhhMlAoO+pRI5wY1uivRl1AZB2QJ359ksU46MchgAB5b0zWAfGf7p1UkcLe77YHRNnBzMslqgaahKrDBQ=="
+    },
+    {
+      "step": "g2: lane 1",
+      "hash": "H5wXdwJRK5yDRLh1gxsPLcm5Rg4PB4sR4fngqt9rDkXu",
+      "signed_tx_base64": "ASsAAABnazB0MTc5MTExOTAzMi5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV0AC5cTxn/pJGXV06NJoNvhuxzDdGooAu4HQiTitfJMOTaAcKFm6D09gAAAQArAAAAZ2swdDE3OTExMTkwMzIubnR0LWZ1bmQ1LTE3OTA1NTA5NDYudGVzdG5ldHInlmXqyNfxUZS3er6GyMP7iTSl4rS/8lbETJzSunmpAQAAAAINAAAAZnRfYmFsYW5jZV9vZhoAAAB7ImFjY291bnRfaWQiOiJhLnRlc3RuZXQifQCA9CDmtQAAAAAAAAAAAAAAAAAAAAAAAAAAoxKBMTulCFsPkWA6dhfla+GdSxmaVBcYokHRMmVo0F+ZNGmDAGKePgwisrFLWNydauuub5dax8xYqQUDjGbHDA=="
+    },
+    {
+      "step": "g2: lane 2",
+      "hash": "E3EHDudJJ4t72thMbFHHmv7SW6A2Q8YSLhdgmFGU3izT",
+      "signed_tx_base64": "ASsAAABnazB0MTc5MTExOTAzMi5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV0AC5cTxn/pJGXV06NJoNvhuxzDdGooAu4HQiTitfJMOTaAcGFm6D09gAAAgArAAAAZ2swdDE3OTExMTkwMzIubnR0LWZ1bmQ1LTE3OTA1NTA5NDYudGVzdG5ldHInlmXqyNfxUZS3er6GyMP7iTSl4rS/8lbETJzSunmpAQAAAAINAAAAZnRfYmFsYW5jZV9vZhoAAAB7ImFjY291bnRfaWQiOiJhLnRlc3RuZXQifQCA9CDmtQAAAAAAAAAAAAAAAAAAAAAAAAAAA1gvW+olSpmeXWv6BIB9eu76z235H7iHsL8ngNdPL2MTn8QvBB97fgzzln3zBFp4wkHNzDB5C3YEuBghxo3XDA=="
+    }
+  ],
+  "v0_vectors": [
+    {
+      "step": "v0: TransferToGasKey from the account's own full key",
+      "hash": "HzVfwjyL7A3awUc7ZGxd5Z7WdmfXafxUToABq8XMSsEx",
+      "signed_tx_base64": "KwAAAGdrMHYxNzkxMTMwNjg5Lm50dC1mdW5kNS0xNzkwNTUwOTQ2LnRlc3RuZXQAo3IWtKh5L+VIuQsF5tr58dSISoEq6FX6xe/BSvtxKplCN59m+fYAACsAAABnazB2MTc5MTEzMDY4OS5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV02sCJ6mmC/8TqP5I1RjEJLyQQlzeCszj1Qyj1dt+1gMMBAAAADADrUKBrTpXUY1ZYVvaR4KuNjvasbMZKibkMYj1ko0PgdwAAQLK6yeAZHgIAAAAAAAAAq9RHNCrS8XM5Hzu/6WI+eYVogd/MK1UbLjyJ0Aq1TKNVGpAUiSjDsWUO9/yKXcEIjJopxuzZjH1HDykqQxgCAg=="
+    },
+    {
+      "step": "v0: TransferToGasKey from a stranger (the top-up service's shape)",
+      "hash": "6EE7mXN68s3j3Ehm5KLNuEu4bKuqpb5NoP8tupeVdw1t",
+      "signed_tx_base64": "KwAAAGdrMHcxNzkxMTMwNjg5Lm50dC1mdW5kNS0xNzkwNTUwOTQ2LnRlc3RuZXQAD3iS2RPmCPx2VeWw/AYH70du/57OC/NpSlSPZrj/N6MBBwpn+fYAACsAAABnazB2MTc5MTEzMDY4OS5udHQtZnVuZDUtMTc5MDU1MDk0Ni50ZXN0bmV0fLOnQXIRu6Ht8apqvj4UxJcoLxa/1SggZzReipYntecBAAAADADrUKBrTpXUY1ZYVvaR4KuNjvasbMZKibkMYj1ko0PgdwAAgGR1k8EzPAQAAAAAAAAAC2sAmXBc2i+TbXR0OE3BpetYc2AvvEWmHwrwOGgN+e27JVp+ylpFVHEimYtaW8jIXY8Dmzm7+Bc+23IyZDTtBA=="
+    }
+  ],
+  "v0_vectors_spend_yocto": "15037467666986000000000"
+}

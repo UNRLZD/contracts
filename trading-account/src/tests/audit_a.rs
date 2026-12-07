@@ -45,6 +45,14 @@ fn settle_scheduled(c: &mut TradingAccount, result: PromiseResult) -> Value {
         u("relayer_counted"),
         s("proof"),
         u("relayer_gas"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     );
     args
 }
@@ -67,7 +75,7 @@ fn poc_account() -> TradingAccount {
         None,
     );
     ctx("owner.near", 1, 10 * NEAR, T0);
-    c.owner_set_automation_key(auto_pk(), U128(NEAR));
+    c.owner_set_automation_key(auto_pk(), U128(NEAR), None, None);
     automation_cb(&mut c, auto_pk(), true);
     ctx("owner.near", 1, 10 * NEAR, T0);
     c.owner_set_relayer_allowance(U128(NEAR));
@@ -84,7 +92,7 @@ fn unr_a01_relayer_min_out_does_not_set_the_sell_fee() {
     let mut c = poc_account();
     let id = place_sell(&mut c, 1_000, NEAR / 2);
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
-    c.execute_order(U64(id), order_sell_ops(1_000, 990 * NEAR));
+    c.execute_order(U64(id), order_sell_ops(1_000, 990 * NEAR), None, crate::tests::rev(U64(id)));
     let args = settle_scheduled(&mut c, PromiseResult::Successful(b"\"1000\"".to_vec()));
     let paid = fee_paid();
     assert_eq!(args["fee"], (NEAR / 2 / 100).to_string(), "fee reserved from the order's min_out");
@@ -111,7 +119,7 @@ fn unr_a01_limit_buy_fee_independent_of_msg_min_out() {
     c.owner_set_relayer_allowance(U128(10 * NEAR));
     let id = place_buy(&mut c, NEAR, 5);
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
-    c.execute_order(U64(id), order_buy_ops(NEAR, 10u128.pow(30)));
+    c.execute_order(U64(id), order_buy_ops(NEAR, 10u128.pow(30)), None, crate::tests::rev(U64(id)));
     let args = settle_scheduled(&mut c, ok_json(NEAR));
     assert_eq!(args["fee"], (NEAR / 100).to_string());
     assert_eq!(fee_paid(), NEAR / 100);
@@ -137,7 +145,7 @@ fn unr_a02_relayer_cannot_delete_a_sell_order() {
     assert_eq!(c.get_relayer_week().spent_yocto.0, 10 * NEAR / 20, "the floor stays charged");
     // the device (tab runner) can still fire the stop-loss
     ctx(me().as_str(), 0, 10 * NEAR, T0 + 5);
-    c.execute_order(U64(id), order_sell_ops(amt, NEAR));
+    c.execute_order(U64(id), order_sell_ops(amt, NEAR), None, crate::tests::rev(U64(id)));
     assert!(c.get_order(U64(id)).unwrap().pending);
 }
 
@@ -152,7 +160,7 @@ fn unr_a02_relayer_mass_fires_delete_nothing() {
         ids.push(id);
         ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            c.execute_order(U64(id), order_sell_ops(amt, 100 * NEAR))
+            c.execute_order(U64(id), order_sell_ops(amt, 100 * NEAR), None, crate::tests::rev(U64(id)))
         }))
         .is_err()
         {

@@ -106,5 +106,17 @@
   "signed_quote": "{\"amount\":\"5000000000000000000000000\",\"amountIn\":\"5000000000000000000000000\",\"amountInFormatted\":\"5.0\",\"amountInUsd\":\"25.800000000000\",\"amountOut\":\"25907880\",\"amountOutFormatted\":\"25.90788\",\"amountOutUsd\":\"25.800000000000\",\"deadline\":\"2026-09-28T13:15:41.934Z\",\"depositType\":\"INTENTS\",\"destinationAsset\":\"nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near\",\"dry\":true,\"minAmountIn\":\"5000000000000000000000000\",\"minAmountOut\":\"25648801\",\"originAsset\":\"nep141:wrap.near\",\"recipient\":\"9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM\",\"recipientType\":\"DESTINATION_CHAIN\",\"refundTo\":\"alice.near\",\"refundType\":\"ORIGIN_CHAIN\",\"slippageTolerance\":100,\"swapType\":\"EXACT_INPUT\",\"timestamp\":\"2026-09-28T12:15:42.487Z\"}",
   "signature": "ed25519:Fp7h7TsfufuAtEjkzvxFrzUzwGywiCNWD9fEW1XDe3DcYNKFBLPASq8ukWakWtaGqzFsfaSMREbDANyt8D8TXVz",
   "message": "HAgyR1D8y6BecuPwjxeLYCDAbqYDbuhZaGUUWpg46Fdz"
+ },
+ {
+  "name": "convert-live-base-usdc",
+  "signed_quote": "{\"amount\":\"1000000\",\"amountIn\":\"1000000\",\"amountInFormatted\":\"1.0\",\"amountInUsd\":\"0.999810000000\",\"amountOut\":\"328726822321529690105539\",\"amountOutFormatted\":\"0.328726822321529690105539\",\"amountOutUsd\":\"0.996042271634\",\"deadline\":\"2026-11-30T23:44:55.961Z\",\"depositAddress\":\"882945f500d2676ffd1c89997447728accb97de28c862d0690785933027735e3\",\"depositType\":\"INTENTS\",\"destinationAsset\":\"nep141:wrap.near\",\"dry\":false,\"minAmountIn\":\"1000000\",\"minAmountOut\":\"325439554098314393204483\",\"originAsset\":\"nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near\",\"recipient\":\"0fb5bdc4d3ee4230.trade.unrlzd.near\",\"recipientType\":\"DESTINATION_CHAIN\",\"refundFee\":\"0\",\"refundTo\":\"0fb5bdc4d3ee4230.trade.unrlzd.near\",\"refundType\":\"INTENTS\",\"slippageTolerance\":100,\"swapType\":\"EXACT_INPUT\",\"timeEstimate\":12,\"timeWhenInactive\":\"2026-11-30T23:44:55.961Z\",\"timestamp\":\"2026-11-27T22:44:56.083Z\",\"withdrawFee\":\"0\"}",
+  "signature": "ed25519:4en3sXh2tVTpiADYJiAaot5EBVyXxRpYgcCibaMHvYs2PoSRsaC7owptug97TYW3nTg3wq9cfCa6qkLrKbRriQNS",
+  "message": "2WtzEN92YBZXZ2pWjAV8hvE7VWA9rfZpsknDu7ADeXzi"
+ },
+ {
+  "name": "convert-live-ton-usdt-hot",
+  "signed_quote": "{\"amount\":\"1000000\",\"amountIn\":\"1000000\",\"amountInFormatted\":\"1.0\",\"amountInUsd\":\"0.999251000000\",\"amountOut\":\"328401886418081720065897\",\"amountOutFormatted\":\"0.328401886418081720065897\",\"amountOutUsd\":\"0.995057715847\",\"deadline\":\"2026-11-30T23:44:56.815Z\",\"depositAddress\":\"07cf19018b170a2777ba0afd5bf43624c1ff4725707a3664adc136b3a5415c8b\",\"depositType\":\"INTENTS\",\"destinationAsset\":\"nep141:wrap.near\",\"dry\":false,\"minAmountIn\":\"1000000\",\"minAmountOut\":\"325117867553900902865238\",\"originAsset\":\"nep245:v2_1.omni.hot.tg:1117_3tsdfyziyc7EJbP2aULWSKU4toBaAcN4FdTgfm5W1mC4ouR\",\"recipient\":\"0fb5bdc4d3ee4230.trade.unrlzd.near\",\"recipientType\":\"DESTINATION_CHAIN\",\"refundFee\":\"0\",\"refundTo\":\"0fb5bdc4d3ee4230.trade.unrlzd.near\",\"refundType\":\"INTENTS\",\"slippageTolerance\":100,\"swapType\":\"EXACT_INPUT\",\"timeEstimate\":12,\"timeWhenInactive\":\"2026-11-30T23:44:56.815Z\",\"timestamp\":\"2026-11-27T22:44:56.935Z\",\"withdrawFee\":\"0\"}",
+  "signature": "ed25519:5PMQCWCBqSvRBkzDFDKasLufP1rgoXVeSvnzzDwijqVJaDbi2V9czmixkdDyih8nVtmkEvMfSN8ebYthqZFJ7nzG",
+  "message": "3stHixKj4DYfM48iGo6uS6brqd5WhNBAiWGqGnaKGQHf"
  }
 ]

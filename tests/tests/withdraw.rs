@@ -134,8 +134,8 @@ async fn owner_withdraw_wrap_and_token_to_unregistered() -> anyhow::Result<()> {
     assert!(events(&r).iter().any(|e| e["ok"] == json!(true)), "{:?}", r.logs());
     let got = env.near_balance(u.owner.id()).await? - o0;
     assert!((NEAR / 4..NEAR / 4 + NEAR / 1000).contains(&got), "owner got {got}");
-    // too many tokens
-    let many: Vec<String> = (0..7).map(|i| format!("t{i}.near")).collect();
+    // too many tokens (above MAX_WITHDRAW_TOKENS_170 = 17)
+    let many: Vec<String> = (0..18).map(|i| format!("t{i}.near")).collect();
     fails_with(
         &u.owner
             .call(acc, "owner_withdraw_all")

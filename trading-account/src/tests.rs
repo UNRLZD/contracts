@@ -248,12 +248,12 @@ fn rhea_rejections() {
 #[test]
 fn dcl_cases() {
     let k = DexKind::RheaDcl;
-    let ok = r#"{"Swap":{"pool_ids":["a|b|100"],"output_token":"wrap.near","min_output_amount":"42","skip_unwrap_near":false}}"#;
+    let ok = r#"{"Swap":{"pool_ids":["x.near|wrap.near|100"],"output_token":"wrap.near","min_output_amount":"42","skip_unwrap_near":false}}"#;
     assert_eq!(
         ctx_parse(k, ok, "x.near"),
         Ok(Swap { out_is_near: true, min_out: 42, out: "wrap.near".into() })
     );
-    let buy = r#"{"Swap":{"pool_ids":["a"],"output_token":"x.near","min_output_amount":"42","referral_id":"r.near","client_id":"c"}}"#;
+    let buy = r#"{"Swap":{"pool_ids":["wrap.near|x.near|100"],"output_token":"x.near","min_output_amount":"42","referral_id":"r.near","client_id":"c"}}"#;
     assert_eq!(
         ctx_parse(k, buy, "wrap.near"),
         Ok(Swap { out_is_near: false, min_out: 42, out: "x.near".into() })
@@ -268,7 +268,7 @@ fn dcl_cases() {
     ] {
         assert_eq!(ctx_parse(k, bad, "x.near"), Err("E_BAD_MSG"), "{bad}");
     }
-    let zero = r#"{"Swap":{"pool_ids":["a"],"output_token":"wrap.near","min_output_amount":"0"}}"#;
+    let zero = r#"{"Swap":{"pool_ids":["x.near|wrap.near|100"],"output_token":"wrap.near","min_output_amount":"0"}}"#;
     assert_eq!(ctx_parse(k, zero, "x.near"), Err("E_MIN_OUT"));
 }
 
@@ -377,6 +377,27 @@ proptest! {
 
 // ======================= policy =======================
 
+/// v1.7 (WP4, T4): a cap raise to `to` as 1.4.5-1.6.0's `owner_set_caps` left it pending, active at
+/// `at` (`cp`), with its base bound to it (`cb`) when `bound`.
+fn legacy_raise(c: &TradingAccount, to: Caps, at: u64, bound: bool) {
+    let p = PendingCaps { caps: to, active_at_ns: U64(at) };
+    env::storage_write(K_PENDING_CAPS, &near_sdk::borsh::to_vec(&p).unwrap());
+    if bound {
+        env::storage_write(K_PENDING_BASE, &near_sdk::borsh::to_vec(&(c.caps.clone(), p)).unwrap());
+    }
+}
+
+/// v1.7 (WP4, D2): destination `id` still pending until `at`, as 1.4.1-1.6.0 added it.
+fn legacy_pending_dest(id: u32, at: u64) {
+    let mut d = crate::intents::dests();
+    for (i, x) in d.list.iter_mut() {
+        if *i == id {
+            x.active_at_ns = U64(at);
+        }
+    }
+    crate::intents::save_dests(&d);
+}
+
 fn caps(t: u128, d: u128) -> Caps {
     Caps { max_trade_yocto: U128(t), daily_cap_yocto: U128(d) }
 }
@@ -432,8 +453,9 @@ fn caps_trade_daily_and_rollover() {
 #[test]
 fn gas_reserve_lower() {
     let p = 300 * TGAS;
-    assert_eq!(check_gas(4, 285 * TGAS, p), Ok(()));
-    assert_eq!(check_gas(4, 285 * TGAS + 1, p), Err("E_GAS"));
+    // check_gas keeps GAS_OVERHEAD 26 TGas (Phase 3 re-pin; 28 at W24; 19 at WP5b Q-E: 281; 15 before: 285)
+    assert_eq!(check_gas(4, 274 * TGAS, p), Ok(()));
+    assert_eq!(check_gas(4, 274 * TGAS + 1, p), Err("E_GAS"));
     assert_eq!(check_gas(5, 1, p), Err("E_GAS"));
     assert_eq!(check_gas(1, 1, 10 * TGAS), Err("E_GAS"));
     assert_eq!(check_reserve(RESERVE + 5, 5), Ok(()));
@@ -518,7 +540,27 @@ fn me() -> AccountId {
     a("abcd.tt.near")
 }
 
+/// The gas a mocked execute is given (C70-85): 1.7.0's ceiling. The executor attaches what a fire's ops need, up
+/// to the protocol's 1,000 TGas (chain::MAX_TX_GAS_TGAS), and the mocked VM charges far more host gas than the
+/// chain does (an execute burns about 8 TGas there), so at 300 the mock can't run the real Chain shape (two
+/// 80 TGas legs + NearDeposit + Q's and the output's deposits: 335 TGas by `run`'s budget, which
+/// v170_chains.rs `c70_85_dex_chain_80_80_with_both_deposits_needs_its_run` pins). Gas refusals at a given
+/// prepaid build their own context.
+pub(crate) const MOCK_PREPAID_TGAS: u64 = crate::chain::MAX_TX_GAS_TGAS;
+
+/// A plain Kelytra sell's op gas as the clients declare it (packages/trade pads.ts KELYTRA_PLAIN_GAS, kelytra.rs
+/// `plan`: the deposit + GAS_CB_DEPOSITED beyond the GAS_CALLBACK `run` attaches): 181 since W33 (173 at W12).
+pub(crate) const KEL_SELL_TGAS: u64 =
+    crate::venues::kelytra::GAS_DEPOSIT + crate::venues::kelytra::GAS_CB_DEPOSITED - crate::GAS_CALLBACK;
+/// A plain Kelytra buy's: the sell's + near_deposit, 191 since W33 (183 at W12).
+pub(crate) const KEL_BUY_TGAS: u64 = KEL_SELL_TGAS + crate::venues::kelytra::GAS_NEAR_DEPOSIT;
+
 fn ctx(pred: &str, deposit: u128, balance: u128, now: u64) {
+    ctx_gas(pred, deposit, balance, now, 300);
+}
+
+/// `ctx` with `tgas` prepaid (a Chain's tests give MOCK_PREPAID_TGAS).
+fn ctx_gas(pred: &str, deposit: u128, balance: u128, now: u64, tgas: u64) {
     testing_env!(VMContextBuilder::new()
         .current_account_id(me())
         .predecessor_account_id(a(pred))
@@ -527,7 +569,7 @@ fn ctx(pred: &str, deposit: u128, balance: u128, now: u64) {
         .account_balance(NearToken::from_yoctonear(balance))
         .block_timestamp(now)
         .storage_usage(STORAGE_BYTES)
-        .prepaid_gas(Gas::from_tgas(300))
+        .prepaid_gas(Gas::from_tgas(tgas))
         .build());
 }
 
@@ -556,7 +598,7 @@ fn new_account() -> TradingAccount {
 
 fn rhea_msg(tin: &str, tout: &str, min: u128) -> String {
     format!(
-        r#"{{"force":0,"actions":[{{"pool_id":1,"token_in":"{tin}","token_out":"{tout}","amount_in":"1","amount_out":"0","min_amount_out":"{min}"}}],"skip_unwrap_near":true}}"#
+        r#"{{"force":0,"actions":[{{"pool_id":1,"token_in":"{tin}","token_out":"{tout}","amount_out":"0","min_amount_out":"{min}"}}],"skip_unwrap_near":true}}"#
     )
 }
 
@@ -583,7 +625,13 @@ fn sell(min_out: u128) -> Vec<Op> {
     }]
 }
 
+/// A device execute; a Chain gets its required output deposits (`out_regs`). The C70-85 rows use `exec_raw`.
 fn exec(c: &mut TradingAccount, ops: Vec<Op>, id: &str, max_in: u128) {
+    let ops = out_regs(c, None, ops);
+    exec_raw(c, ops, id, max_in);
+}
+
+fn exec_raw(c: &mut TradingAccount, ops: Vec<Op>, id: &str, max_in: u128) {
     c.execute(ops, id.into(), U64(env::block_timestamp() + 60 * NS_PER_SEC), U128(max_in));
 }
 
@@ -631,7 +679,8 @@ fn execute_buy_shape_fee_deferred_to_callback() {
         MockAction::FunctionCallWeight { method_name, args, prepaid_gas, attached_deposit, .. } => {
             assert_eq!(method_name, b"on_swap_settled");
             assert_eq!(attached_deposit.as_yoctonear(), 0);
-            assert_eq!(*prepaid_gas, Gas::from_tgas(GAS_CALLBACK));
+            // v1.7 (WP6, W-01): a wrapping buy's settle carries U1's gas (the prepaid has room)
+            assert_eq!(*prepaid_gas, Gas::from_gas(GAS_CALLBACK * TGAS + crate::unwrap::U1_GAS));
             let v: near_sdk::serde_json::Value = near_sdk::serde_json::from_slice(args).unwrap();
             assert_eq!(v["amount"], NEAR.to_string());
             assert_eq!(v["counted"], NEAR.to_string());
@@ -693,6 +742,14 @@ fn settle_bal(
         U128(counted),
         U128(fee),
         U64(day_start),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
         None,
         None,
         None,
@@ -795,55 +852,42 @@ fn settle_skips_fee_below_reserve() {
     assert_eq!(fee_paid(), NEAR / 100);
 }
 
-/// v1.2: init registers on wNEAR and (lean) on every DCL-kind DEX.
+/// v1.2: init registers on wNEAR. v1.7 (DCL240-1, C70-01): and on nothing else: no DCL receipt
+/// (DCL 2.4.x has no storage_withdraw, so 1.2's lean registration batch failed for every account).
 #[test]
-fn init_registers_wrap_and_dcl() {
+fn init_registers_wrap_only() {
     let _c = new_account();
     let rs = get_created_receipts();
-    // v1.4.3 (SC-3): + one on_init_registered callback joined on both
-    assert_eq!(rs.len(), 3, "{rs:?}");
+    // wNEAR's storage_deposit + the on_init_registered callback joined on it
+    assert_eq!(rs.len(), 2, "{rs:?}");
     assert_eq!(rs[0].receiver_id, a("wrap.near"));
-    assert_eq!(rs[1].receiver_id, a("dclv2.ref-labs.near"));
-    assert_eq!(rs[2].receiver_id, me());
-    assert_eq!(rs[2].receipt_indices.len(), 2);
-    let acts: Vec<(String, u128, String)> = rs[1]
-        .actions
-        .iter()
-        .map(|x| match x {
-            MockAction::FunctionCallWeight { method_name, attached_deposit, args, .. } => (
-                String::from_utf8(method_name.clone()).unwrap(),
-                attached_deposit.as_yoctonear(),
-                String::from_utf8(args.clone()).unwrap(),
-            ),
-            _ => panic!(),
-        })
-        .collect();
-    assert_eq!(
-        acts,
-        vec![
-            (
-                "storage_deposit".into(),
-                DCL_REGISTRATION,
-                r#"{"account_id":"abcd.tt.near","registration_only":true}"#.into()
-            ),
-            ("storage_withdraw".into(), 1, "{}".into())
-        ]
-    );
+    assert_eq!(rs[1].receiver_id, me());
+    assert_eq!(rs[1].receipt_indices.len(), 1);
+    assert!(rs.iter().all(|r| r.receiver_id != a("dclv2.ref-labs.near")), "no DCL receipt at init");
+    match &rs[1].actions[0] {
+        MockAction::FunctionCallWeight { method_name, args, .. } => {
+            assert_eq!(method_name, b"on_init_registered");
+            assert_eq!(std::str::from_utf8(args).unwrap(), r#"{"targets":["wrap.near"]}"#);
+        }
+        x => panic!("{x:?}"),
+    }
 }
 
+/// v1.7 (DCL240-1): `DexStorageDeposit` is refused `E_BAD_OP` on every venue, nothing sent, nothing
+/// counted. `DexWithdraw` keeps both forms (CA4: DCL `withdraw_asset` for an inner balance, classic
+/// `claim_lostfound`), to self and not spend.
 #[test]
 fn dcl_storage_and_dex_withdraw_ops() {
     let mut c = new_account();
     ctx(me().as_str(), 0, 10 * NEAR, T0 + 1);
     let dcl = a("dclv2.ref-labs.near");
     let ops = vec![
-        Op::DexStorageDeposit { dex: dcl.clone() },
         Op::DexWithdraw { dex: dcl.clone(), token: a("meme.near"), amount: None },
         Op::DexWithdraw { dex: dcl.clone(), token: a("meme.near"), amount: Some(U128(5)) },
         Op::DexWithdraw { dex: a("v2.ref-finance.near"), token: a("meme.near"), amount: None },
     ];
-    exec(&mut c, ops, "d", NEAR);
-    assert_eq!(c.day.spent_yocto, DCL_REGISTRATION, "registration counted as spend, withdraw is not");
+    exec(&mut c, ops, "d", 0);
+    assert_eq!(c.day.spent_yocto, 0, "withdraw is not spend");
     let rs = get_created_receipts();
     assert_eq!(rs.len(), 2);
     assert_eq!(rs[1].receiver_id, a("v2.ref-finance.near"));
@@ -867,15 +911,13 @@ fn dcl_storage_and_dex_withdraw_ops() {
             _ => panic!(),
         })
         .collect();
-    assert_eq!(m[0].0, "storage_deposit");
-    assert_eq!(m[0].1, DCL_REGISTRATION);
-    assert_eq!(m[1], ("storage_withdraw".into(), 1, "{}".into()));
-    assert_eq!(m[2], ("withdraw_asset".into(), 0, r#"{"token_id":"meme.near"}"#.into()));
-    assert_eq!(m[3], ("withdraw_asset".into(), 0, r#"{"token_id":"meme.near","amount":"5"}"#.into()));
+    assert_eq!(m.len(), 2, "{m:?}");
+    assert_eq!(m[0], ("withdraw_asset".into(), 0, r#"{"token_id":"meme.near"}"#.into()));
+    assert_eq!(m[1], ("withdraw_asset".into(), 0, r#"{"token_id":"meme.near","amount":"5"}"#.into()));
     for (op, code, max) in [
-        (Op::DexStorageDeposit { dex: a("v2.ref-finance.near") }, "E_BAD_DEX", NEAR),
-        (Op::DexStorageDeposit { dex: a("dex.intear.near") }, "E_BAD_DEX", NEAR),
-        (Op::DexStorageDeposit { dex: dcl.clone() }, "E_CAP_TRADE", DCL_REGISTRATION - 1),
+        (Op::DexStorageDeposit { dex: dcl.clone() }, "E_BAD_OP", NEAR),
+        (Op::DexStorageDeposit { dex: a("v2.ref-finance.near") }, "E_BAD_OP", NEAR),
+        (Op::DexStorageDeposit { dex: a("dex.intear.near") }, "E_BAD_OP", NEAR),
         (Op::DexWithdraw { dex: a("dex.intear.near"), token: a("meme.near"), amount: None }, "E_BAD_DEX", 0),
         (Op::DexWithdraw { dex: a("evil.near"), token: a("meme.near"), amount: None }, "E_BAD_DEX", 0),
         (Op::DexWithdraw { dex: dcl.clone(), token: me(), amount: None }, "E_BAD_OP", 0),
@@ -889,31 +931,18 @@ fn dcl_storage_and_dex_withdraw_ops() {
         let mut c = new_account();
         ctx(me().as_str(), 0, 10 * NEAR, T0 + 1);
         assert_eq!(panics(std::panic::AssertUnwindSafe(|| exec(&mut c, vec![op.clone()], "x", max))), code);
+        assert!(get_created_receipts().is_empty(), "nothing sent");
+        assert_eq!(c.day.spent_yocto, 0, "nothing counted");
     }
-    // reserve: the temporary 0.5 must be affordable
-    let mut c = new_account();
-    ctx(me().as_str(), 0, LOCKED + RESERVE + DCL_REGISTRATION, T0 + 1);
-    assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| exec(
-            &mut c,
-            vec![Op::DexStorageDeposit { dex: dcl.clone() }],
-            "r",
-            NEAR
-        ))),
-        "E_RESERVE"
-    );
 }
 
+/// v1.7 (DCL240-2, C70-02): the reclaim door is refused `E_BAD_DEX` for every venue (DCL 2.4.x has
+/// no storage_unregister), after the owner and 1-yocto checks, and sends nothing.
 #[test]
 fn owner_reclaim_dex_storage_rules() {
     let mut c = new_account();
-    ctx("owner.near", 1, 10 * NEAR, T0 + 1);
-    c.owner_reclaim_dex_storage(a("dclv2.ref-labs.near"));
-    let rs = get_created_receipts();
-    assert_eq!(rs[0].receiver_id, a("dclv2.ref-labs.near"));
-    assert!(matches!(&rs[0].actions[0], MockAction::FunctionCallWeight { method_name, attached_deposit, .. }
-        if method_name == b"storage_unregister" && attached_deposit.as_yoctonear() == 1));
     for (pred, dep, dex, code) in [
+        ("owner.near", 1, "dclv2.ref-labs.near", "E_BAD_DEX"),
         ("owner.near", 1, "v2.ref-finance.near", "E_BAD_DEX"),
         ("owner.near", 1, "dex.intear.near", "E_BAD_DEX"),
         ("abcd.tt.near", 1, "dclv2.ref-labs.near", "E_NOT_OWNER"),
@@ -921,6 +950,7 @@ fn owner_reclaim_dex_storage_rules() {
     ] {
         ctx(pred, dep, 10 * NEAR, T0 + 1);
         assert_eq!(panics(std::panic::AssertUnwindSafe(|| c.owner_reclaim_dex_storage(a(dex)))), code);
+        assert!(get_created_receipts().is_empty(), "nothing sent");
     }
 }
 
@@ -1011,7 +1041,7 @@ fn execute_sell_fee_on_min_out_and_prewrap_not_spend() {
 
 fn plach_buy_ops(amount: u128, min: u128) -> Vec<Op> {
     let m = format!(
-        r#"{{"operations":[{{"SwapSimple":{{"dex_id":"slimedragon.near/xyk","message":"AA==","asset_in":"near","asset_out":"nep141:meme.near","amount":{{"Amount":{{"ExactIn":"{amount}"}}}},"constraint":"{min}"}}}},{{"Withdraw":{{"asset_id":"nep141:meme.near","amount":{{"Full":{{"at_least":"{min}"}}}},"to":null,"rescue_address":null}}}}],"referrer":"fees.near"}}"#
+        r#"{{"operations":[{{"SwapSimple":{{"dex_id":"slimedragon.near/xyk","message":"AQAAAA==","asset_in":"near","asset_out":"nep141:meme.near","amount":{{"Amount":{{"ExactIn":"{amount}"}}}},"constraint":"{min}"}}}},{{"Withdraw":{{"asset_id":"nep141:meme.near","amount":{{"Full":{{"at_least":"{min}"}}}},"to":null,"rescue_address":null}}}}],"referrer":"fees.near"}}"#
     );
     vec![
         Op::StorageDeposit { token: a("dex.intear.near"), amount: U128(5 * 10u128.pow(21)) },
@@ -1076,17 +1106,33 @@ fn plach_buy_real_router_msgs_accepted() {
     for f in fixtures().into_iter().filter(|f| f.kind == "PlachNear") {
         let mut c = new_account();
         ctx(me().as_str(), 0, 100 * NEAR, T0 + 1);
-        let amount: u128 = 10u128.pow(23);
-        // 265 = max for a lone deposit_near: 300 - 15 overhead - 10 callback - 2x5 action fees
+        // v1.7 (WP1, P-03): the deposit is what the router's ExactIn swaps on `near` take (an ExactOut
+        // message: any deposit, the whole of it the fee base)
+        let v: near_sdk::serde_json::Value = near_sdk::serde_json::from_str(&f.msg).unwrap();
+        let exact_in: u128 = v["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["SwapSimple"]["asset_in"] == "near")
+            .filter_map(|o| o["SwapSimple"]["amount"]["Amount"]["ExactIn"].as_str())
+            .map(|x| x.parse::<u128>().unwrap())
+            .sum();
+        let amount = if exact_in > 0 { exact_in } else { 10u128.pow(23) };
+        // the max for a lone deposit_near at a 300 TGas execute: 300 - GAS_OVERHEAD 28 - GAS_CALLBACK - 2x5 action fees
         // v1.2.1: the router must be asked for our referrer (fee_recipient)
         let msg = f.msg.replace(referrer_of(&f.msg).as_str(), "fees.near");
         let ops = vec![Op::PlachDepositNear {
             dex: a("dex.intear.near"),
             amount: U128(amount),
             msg,
-            gas: U64(265 * TGAS),
+            gas: U64((300
+                - crate::policy::GAS_OVERHEAD / TGAS
+                - crate::GAS_CALLBACK
+                - 2 * crate::GAS_PER_ACTION)
+                * TGAS),
         }];
-        exec(&mut c, ops, "p", 2 * NEAR);
+        c.caps = caps(10 * NEAR, 10 * NEAR);
+        exec(&mut c, ops, "p", 10 * NEAR);
         assert_eq!(c.day.spent_yocto, amount + amount / 100, "{}", f.name);
     }
 }
@@ -1483,14 +1529,7 @@ fn owner_add_key_never_full_access() {
     let pk: PublicKey = "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp".parse().unwrap();
     ctx("owner.near", 1, 10 * NEAR, T0 + 1);
     let mut seen = 0;
-    c.owner_add_key(pk.clone(), KeyKind::FunctionCall);
-    #[cfg(feature = "gas-keys")]
-    c.owner_add_key(pk, KeyKind::GasKey { num_nonces: 16, balance: U128(NEAR / 2) });
-    #[cfg(not(feature = "gas-keys"))]
-    {
-        let _ = pk;
-        seen += 1;
-    }
+    c.owner_add_key(pk, KeyKind::FunctionCall);
     let rs = get_created_receipts();
     for r in &rs {
         assert_eq!(r.receiver_id, me());
@@ -1502,15 +1541,6 @@ fn owner_add_key_never_full_access() {
                     assert!(allowance.is_none());
                     seen += 1;
                 }
-                MockAction::AddGasKeyWithFunctionCall { receiver_id, method_names, num_nonces, .. } => {
-                    assert_eq!(receiver_id, &me());
-                    let m: Vec<String> =
-                        method_names.iter().map(|m| String::from_utf8(m.clone()).unwrap()).collect();
-                    assert_eq!(m.join(","), DEVICE_METHODS);
-                    assert_eq!(*num_nonces, 16);
-                    seen += 1;
-                }
-                MockAction::TransferToGasKey { deposit, .. } => assert_eq!(deposit.as_yoctonear(), NEAR / 2),
                 // v1.4.1 (B1-L1): the AddKey result callback
                 MockAction::FunctionCallWeight { method_name, .. } => {
                     assert_eq!(method_name, b"on_key_added")
@@ -1522,7 +1552,7 @@ fn owner_add_key_never_full_access() {
             }
         }
     }
-    assert_eq!(seen, 2);
+    assert_eq!(seen, 1);
 }
 
 // ---------- invariant property test over random execute sequences ----------
@@ -1543,7 +1573,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
         (tok.clone(), 0u128..MAX_STORAGE_DEPOSIT * 2).prop_map(|(t, x)| Op::StorageDeposit { token: a(t), amount: U128(x) }),
         (tok, dex, out, 0u128..3 * NEAR, 0u128..3 * NEAR, recip, 0u64..300).prop_map(|(t, d, o, amt, min, r, g)| {
             let msg = match d {
-                "dclv2.ref-labs.near" => format!(r#"{{"Swap":{{"pool_ids":["p"],"output_token":"{o}","min_output_amount":"{min}"}}}}"#),
+                "dclv2.ref-labs.near" => format!(r#"{{"Swap":{{"pool_ids":["{t}|{o}|2000"],"output_token":"{o}","min_output_amount":"{min}"}}}}"#),
                 "dex.intear.near" => {
                     let to = r.map_or("null".to_string(), |x| format!("\"{x}\""));
                     format!(r#"{{"operations":[{{"SwapSimple":{{"dex_id":"d","message":"","asset_in":"nep141:{t}","asset_out":"nep141:{o}","amount":{{"Amount":{{"ExactIn":"{amt}"}}}},"constraint":"{min}"}}}},{{"Withdraw":{{"asset_id":"nep141:{o}","amount":{{"Full":{{"at_least":null}}}},"to":{to}}}}}]}}"#)
@@ -1686,8 +1716,88 @@ fn auto_pk() -> PublicKey {
     AUTO_PK.parse().unwrap()
 }
 
+/// C70-28, for the rows that aren't about it: the revision a fresh read of `id` shows (a fire decided on
+/// the current terms). The rule's own rows: tests/v170_wp6.rs `c70_28_*`.
+pub(crate) fn rev(id: U64) -> Option<U64> {
+    Some(U64(crate::fires::revision(id.0)))
+}
+
+/// C70-85, for the rows that aren't about it: `ops` with the output deposits `run` requires put first (amount 0,
+/// no NEAR moves): on a relayer fire of `order`, its token_out (not wNEAR, not a Nira position) and its stored Q;
+/// for each Chain, Q and its final output (not wNEAR), as check_chain derives it; on a relayer continuation's swap
+/// step (C70-86), the route's stored output after the pull. Call it in the execute's context.
+/// The rule's own rows: tests/v170_fires.rs and tests/v170_chains.rs `c70_85_*`, chain/tests.rs `c70_86_*`.
+pub(crate) fn out_regs(c: &TradingAccount, order: Option<u64>, ops: Vec<Op>) -> Vec<Op> {
+    let d = c.dispatch_tolerant();
+    let base = venues::Rows {
+        allow: std::borrow::Cow::Borrowed(&c.dex_allowlist),
+        rules: std::borrow::Cow::Borrowed(&[]),
+    };
+    let allow: &dyn venues::Table = match &d {
+        Some(d) => d,
+        None => &base,
+    };
+    let me = env::current_account_id();
+    let e = c.route_env(&me, env::block_timestamp(), 100, allow);
+    let nira = |t: &venues::CurveTrade| {
+        venues::resolve(allow, &t.venue) == Some(venues::Venue::Factory(venues::FactoryPad::Nira))
+    };
+    let held = match ops.last() {
+        Some(Op::CurveBuy(t)) => nira(t),
+        Some(Op::Chain(ch)) => matches!(&ch.leg2, chain::ChainLeg::CurveBuy(t) if nira(t)),
+        _ => false,
+    };
+    // C70-86: a relayer continuation's swap step `[IntentsPull, swap]` registers the route's stored output (not
+    // wNEAR, not a Nira position) after the pull, as the executor sends it
+    let cont = order.filter(|id| *id >= chain::CONT_BASE && is_relayer(&env::signer_account_pk()));
+    if let Some(r) = cont.and_then(chain::cont_route).and_then(|rid| chain::load_route(&rid)) {
+        let out = r.cont.map(|t| t.token_out).filter(|t| *t != c.wrap && !held);
+        return match (out, &ops[..]) {
+            (Some(t), [Op::IntentsPull(_), swap]) if !matches!(swap, Op::StorageDeposit { .. }) => {
+                let mut it = ops.into_iter();
+                let pull = it.next().unwrap();
+                vec![pull, Op::StorageDeposit { token: t, amount: U128(0) }, it.next().unwrap()]
+            }
+            _ => ops,
+        };
+    }
+    let mut ts: Vec<AccountId> = vec![];
+    if let Some(id) = order.filter(|_| is_relayer(&env::signer_account_pk())) {
+        if let Some(o) = c.get_order(U64(id)) {
+            if o.token_out != c.wrap && !held {
+                ts.push(o.order.token_out);
+            }
+        }
+        ts.extend(chain::load_via(id).map(|v| v.q));
+    }
+    for o in &ops {
+        if let Op::Chain(ch) = o {
+            ts.push(ch.q.clone());
+            if let Ok(li) = chain::leg_info(&e, &ch.leg2, true) {
+                if !li.out_is_near && li.out != c.wrap.as_str() && !held {
+                    ts.extend(li.out.parse::<AccountId>().ok());
+                }
+            }
+        }
+    }
+    let mut out: Vec<Op> = vec![];
+    for t in ts {
+        let has = |x: &Op| matches!(x, Op::StorageDeposit { token, .. } if *token == t);
+        if !ops.iter().any(has) && !out.iter().any(has) {
+            out.push(Op::StorageDeposit { token: t, amount: U128(0) });
+        }
+    }
+    out.extend(ops);
+    out
+}
+
 /// Context signed by `pk` (device default pk vs automation pk).
 fn ctx_pk(pred: &str, pk: Option<PublicKey>, deposit: u128, now: u64) {
+    ctx_pk_gas(pred, pk, deposit, now, 300);
+}
+
+/// `ctx_pk` with `tgas` prepaid (a Chain's tests give MOCK_PREPAID_TGAS).
+fn ctx_pk_gas(pred: &str, pk: Option<PublicKey>, deposit: u128, now: u64, tgas: u64) {
     let mut b = VMContextBuilder::new();
     b.current_account_id(me())
         .predecessor_account_id(a(pred))
@@ -1696,7 +1806,7 @@ fn ctx_pk(pred: &str, pk: Option<PublicKey>, deposit: u128, now: u64) {
         .account_balance(NearToken::from_yoctonear(10 * NEAR))
         .block_timestamp(now)
         .storage_usage(STORAGE_BYTES)
-        .prepaid_gas(Gas::from_tgas(300));
+        .prepaid_gas(Gas::from_tgas(tgas));
     if let Some(pk) = pk {
         b.signer_account_pk(pk);
     }
@@ -1718,7 +1828,7 @@ fn big_ctx(pred: &str, now: u64) {
 fn with_automation() -> TradingAccount {
     let mut c = new_account();
     ctx("owner.near", 1, 10 * NEAR, T0);
-    c.owner_set_automation_key(auto_pk(), U128(NEAR));
+    c.owner_set_automation_key(auto_pk(), U128(NEAR), None, None);
     automation_cb(&mut c, auto_pk(), true);
     c
 }
@@ -1749,7 +1859,7 @@ fn automation_cb(c: &mut TradingAccount, pk: PublicKey, success: bool) {
         vec![if success { PromiseResult::Successful(vec![]) } else { PromiseResult::Failed }],
     );
     let _ = rs;
-    c.on_automation_set(pk, None, None);
+    c.on_automation_set(pk, None, None, None, None);
 }
 
 fn place_buy(c: &mut TradingAccount, amount: u128, min_out: u128) -> u64 {
@@ -1769,7 +1879,7 @@ fn place_buy(c: &mut TradingAccount, amount: u128, min_out: u128) -> u64 {
 /// v1.4.1 (D6): buy orders are executed by a device key (tab runner); the relayer is sell-only.
 fn exec_order(c: &mut TradingAccount, id: u64, ops: Vec<Op>) {
     ctx(me().as_str(), 0, 10 * NEAR, T0 + 2);
-    c.execute_order(U64(id), ops);
+    c.execute_order(U64(id), ops, None, crate::tests::rev(U64(id)));
 }
 
 fn order_buy_ops(amount: u128, min_out: u128) -> Vec<Op> {
@@ -1790,7 +1900,7 @@ fn order_buy_ops(amount: u128, min_out: u128) -> Vec<Op> {
 fn automation_key_install_rotate_revoke() {
     let mut c = new_account();
     ctx("owner.near", 1, 10 * NEAR, T0);
-    c.owner_set_automation_key(auto_pk(), U128(NEAR));
+    c.owner_set_automation_key(auto_pk(), U128(NEAR), None, None);
     let rs = get_created_receipts();
     assert_eq!(rs.len(), 2, "key batch + on_automation_set callback");
     assert_eq!(c.get_automation_key(), None, "A1-F2: not stored before the batch succeeded");
@@ -1804,20 +1914,19 @@ fn automation_key_install_rotate_revoke() {
         x => panic!("{x:?}"),
     }
     assert_eq!(c.get_automation_key(), Some(auto_pk()));
-    // rotate: old key deleted in the same batch
+    // rotate. v1.7 (WP10, plan §5.12): the batch only adds the new key; the old one is retired and
+    // deleted once the account is not in flight, in a batch of its own (a gas key above 1 N would
+    // fail an AddKey batch it shared)
     let pk2: PublicKey = "ed25519:DcA2MzgpJbrUATQLLceocVckhhAqrkingax4oJ9kZ847".parse().unwrap();
     ctx("owner.near", 1, 10 * NEAR, T0);
-    c.owner_set_automation_key(pk2.clone(), U128(NEAR));
+    c.owner_set_automation_key(pk2.clone(), U128(NEAR), None, None);
     let acts = get_created_receipts()[0].actions.clone();
-    assert!(
-        matches!(acts[0], MockAction::DeleteKey { .. })
-            && matches!(acts[1], MockAction::AddKeyWithFunctionCall { .. })
-    );
+    assert!(acts.len() == 1 && matches!(acts[0], MockAction::AddKeyWithFunctionCall { .. }), "{acts:?}");
     // A1-F2: a FAILED batch (e.g. pk already on the account) changes nothing
     automation_cb(&mut c, pk2.clone(), false);
     assert_eq!(c.get_automation_key(), Some(auto_pk()));
     automation_cb(&mut c, pk2.clone(), true);
-    assert_eq!(c.get_automation_key(), Some(pk2));
+    assert_eq!(c.get_automation_key(), Some(pk2.clone()));
     // rules
     for (pred, dep, allow, code) in [
         ("owner.near", 1, NEAR / 10, "E_ALLOWANCE"),
@@ -1826,14 +1935,19 @@ fn automation_key_install_rotate_revoke() {
     ] {
         ctx(pred, dep, 10 * NEAR, T0);
         assert_eq!(
-            panics(std::panic::AssertUnwindSafe(|| c.owner_set_automation_key(auto_pk(), U128(allow)))),
+            panics(std::panic::AssertUnwindSafe(|| c.owner_set_automation_key(
+                auto_pk(),
+                U128(allow),
+                None,
+                None
+            ))),
             code
         );
     }
-    // device one-click revoke
+    // device one-click revoke, 1.6.0's meaning (v1.7, C70-81): the key's DeleteKey, the slot vacated
     ctx(me().as_str(), 0, 10 * NEAR, T0);
     c.revoke_automation();
-    assert!(matches!(get_created_receipts()[0].actions[0], MockAction::DeleteKey { .. }));
+    assert!(format!("{:?}", get_created_receipts()[0].actions[0]).starts_with("DeleteKey"));
     assert_eq!(c.get_automation_key(), None);
 }
 
@@ -1841,6 +1955,10 @@ type OrderArgs = (AccountId, AccountId, u128, u128, String, u64, Vec<AccountId>)
 
 #[test]
 fn place_order_rules_and_bounds() {
+    const DEFAULT_TRIGGER_META: usize =
+        crate::platform::model::LIMITS[crate::platform::model::L_MAX_TRIGGER_META].default as usize;
+    const DEFAULT_OPEN_ORDERS: usize =
+        crate::platform::model::LIMITS[crate::platform::model::L_MAX_OPEN_ORDERS].default as usize;
     let mut c = new_account();
     // v1.4.3 (SC-2): each placement's prepaid gas is charged; room for ~80 calls at 300 TGas
     c.caps = caps(2 * NEAR, 1_000 * NEAR);
@@ -1864,12 +1982,14 @@ fn place_order_rules_and_bounds() {
         ("E_BAD_ORDER", Box::new(|p| p.3 = 0)),
         ("E_BAD_ORDER", Box::new(|p| p.1 = a("wrap.near"))),
         ("E_BAD_ORDER", Box::new(|p| p.1 = me())),
-        ("E_BAD_ORDER", Box::new(|p| p.4 = "x".repeat(MAX_TRIGGER_META + 1))),
+        // v1.7 (O-07): the effective max_trigger_meta, 512 B by default (1.6.0: 256)
+        ("E_BAD_ORDER", Box::new(|p| p.4 = "x".repeat(DEFAULT_TRIGGER_META + 1))),
         ("E_BAD_ORDER", Box::new(|p| p.6 = vec![])),
-        ("E_BAD_ORDER", Box::new(|p| p.6 = vec![a("v2.ref-finance.near"); 4])),
+        // v1.7 (C70-28, NL-10): MAX_ORDER_DEXES 8 (1.6.0: 3, so 4 was refused)
+        ("E_BAD_ORDER", Box::new(|p| p.6 = vec![a("v2.ref-finance.near"); MAX_ORDER_DEXES + 1])),
         ("E_BAD_DEX", Box::new(|p| p.6 = vec![a("evil.near")])),
         ("E_EXPIRED", Box::new(|p| p.5 = T0)),
-        ("E_EXPIRY_TOO_FAR", Box::new(|p| p.5 = T0 + 2 + MAX_ORDER_TTL_NS)),
+        // v1.7 (WP6, T15 removed): no ceiling on an order's expiry (tests/v170_wp6.rs t15)
     ];
     for (code, f) in cases {
         assert_eq!(
@@ -1879,11 +1999,12 @@ fn place_order_rules_and_bounds() {
             code
         );
     }
-    // bounded: 64 open orders, then E_ORDER_LIMIT; nothing spent by placing
-    for _ in 0..MAX_OPEN_ORDERS {
+    // bounded: v1.7 (O-08) the effective max_open_orders, 128 by default (1.6.0: 64), then
+    // E_ORDER_LIMIT; nothing spent by placing
+    for _ in 0..DEFAULT_OPEN_ORDERS {
         base(&mut c, &|_| {});
     }
-    assert_eq!(c.get_orders().len(), MAX_OPEN_ORDERS);
+    assert_eq!(c.get_orders().len(), DEFAULT_OPEN_ORDERS);
     assert_eq!(c.day.spent_yocto, 0);
     assert!(c.get_day().gas_spent_yocto.0 > 0, "SC-2: place_order gas is charged");
     assert_eq!(
@@ -1892,7 +2013,8 @@ fn place_order_rules_and_bounds() {
         })),
         "E_ORDER_LIMIT"
     );
-    // expired orders are pruned on the next placement
+    // expired orders are pruned on the next placement, v1.7 (O-08): at most 32, the oldest
+    // expiry first, ties by id (here ids 1..=32)
     // (mock: storage_usage is per-context, so give this call a realistic figure)
     testing_env!(VMContextBuilder::new()
         .current_account_id(me())
@@ -1911,8 +2033,8 @@ fn place_order_rules_and_bounds() {
         U64(T0 + 120 * NS_PER_SEC),
         vec![a("v2.ref-finance.near")],
     );
-    assert_eq!(c.get_orders().len(), 1);
-    assert_eq!(c.get_orders()[0].id, id);
+    let ids: Vec<u64> = c.get_orders().iter().map(|o| o.id.0).collect();
+    assert_eq!(ids, (33..=DEFAULT_OPEN_ORDERS as u64).chain([id.0]).collect::<Vec<_>>());
     // only device keys (not owner directly, not the automation key)
     let mut c = with_automation();
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2033,6 +2155,14 @@ fn settle_order(c: &mut TradingAccount, result: PromiseResult, id: u64) {
         None,
         None,
         None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     );
 }
 
@@ -2046,14 +2176,14 @@ fn execute_order_rejections() {
             Box::new(|c, id| {
                 ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
                 near_sdk::env::storage_write(b"ra", &0u128.to_le_bytes());
-                c.execute_order(U64(id), order_buy_ops(NEAR, 5));
+                c.execute_order(U64(id), order_buy_ops(NEAR, 5), None, crate::tests::rev(U64(id)));
             }),
         ),
         (
             "E_NOT_SELF",
             Box::new(|c, id| {
                 ctx_pk("evil.near", Some(auto_pk()), 0, T0 + 2);
-                c.execute_order(U64(id), order_buy_ops(NEAR, 5));
+                c.execute_order(U64(id), order_buy_ops(NEAR, 5), None, crate::tests::rev(U64(id)));
             }),
         ),
     ];
@@ -2101,7 +2231,7 @@ fn order_sell_ops(amount: u128, min_out: u128) -> Vec<Op> {
 
 fn relayer_fire(c: &mut TradingAccount, id: u64, amount: u128, min_out: u128, now: u64) {
     ctx_pk(me().as_str(), Some(auto_pk()), 0, now);
-    c.execute_order(U64(id), order_sell_ops(amount, min_out));
+    c.execute_order(U64(id), order_sell_ops(amount, min_out), None, crate::tests::rev(U64(id)));
 }
 
 #[test]
@@ -2176,7 +2306,7 @@ fn d6_relayer_sell_only_and_weekly_allowance() {
     assert_eq!(c.get_relayer_week().spent_yocto.0, 6 * NEAR);
     // the device key can still run it (tab runner), uncounted
     ctx(me().as_str(), 0, 10 * NEAR, T0 + 4);
-    c.execute_order(U64(s2), order_sell_ops(10u128.pow(24), 5 * NEAR));
+    c.execute_order(U64(s2), order_sell_ops(10u128.pow(24), 5 * NEAR), None, crate::tests::rev(U64(s2)));
     assert_eq!(c.get_relayer_week().spent_yocto.0, 6 * NEAR);
     // owner raises the allowance
     ctx("owner.near", 1, 10 * NEAR, T0 + 5);
@@ -2233,6 +2363,14 @@ fn d6_failed_relayer_fire_returns_allowance() {
         Some(U128(4 * NEAR - floor)),
         None,
         None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     );
     assert!(!c.get_order(U64(s1)).unwrap().pending, "reopened");
     // the floor stays charged (<= 20 fires per week, failures included)
@@ -2265,7 +2403,7 @@ proptest! {
         let mut c = with_automation();
         let placed: Vec<(u64, Order)> = (0..3).map(|i| {
             let id = place_buy(&mut c, NEAR / 2 + i as u128, 1_000 + i as u128);
-            (id, c.get_order(U64(id)).unwrap())
+            (id, c.get_order(U64(id)).unwrap().order)
         }).collect();
         for (oid, ops) in attempts {
             let before = c.get_order(U64(oid));
@@ -2278,14 +2416,14 @@ proptest! {
                 Ok(c2) => {
                     let o = before.expect("executed a non-existent order");
                     prop_assert!(!o.pending, "executed a pending order twice");
-                    prop_assert!(placed.iter().any(|(i, p)| *i == oid && p == &o));
+                    prop_assert!(placed.iter().any(|(i, p)| *i == oid && p == &o.order));
                     let swaps: Vec<&Op> = ops.iter().filter(|op| matches!(op, Op::FtTransferCall { .. } | Op::PlachDepositNear { .. })).collect();
                     prop_assert_eq!(swaps.len(), 1);
                     if let Op::FtTransferCall { token, receiver_id, amount, msg, .. } = swaps[0] {
                         prop_assert_eq!(token, &o.token_in);
                         prop_assert_eq!(amount.0, o.amount_in.0);
                         prop_assert!(o.dexes.contains(receiver_id));
-                        let kind = c.dex_kind(receiver_id).unwrap();
+                        let kind = crate::kind_in(&c.dex_allowlist, receiver_id).unwrap();
                         let s = msg::parse(kind, msg, &Ctx { self_id: &me(), wrap: &a("wrap.near"), token_in: token, referrer: &a("fees.near") }).unwrap();
                         prop_assert!(s.min_out >= o.min_out.0 && s.out == o.token_out.as_str());
                     }
@@ -2386,7 +2524,7 @@ fn hardening_swap_gas_caps_per_kind() {
         let mut c = new_account();
         ctx(me().as_str(), 0, 10 * NEAR, T0 + 1);
         let msg = if dex.starts_with("dcl") {
-            r#"{"Swap":{"pool_ids":["p"],"output_token":"x.near","min_output_amount":"5"}}"#.to_string()
+            r#"{"Swap":{"pool_ids":["meme.near|x.near|2000"],"output_token":"x.near","min_output_amount":"5"}}"#.to_string()
         } else {
             rhea_msg("meme.near", "x.near", 5)
         };
@@ -2434,10 +2572,12 @@ fn hardening_gas_counts_toward_daily_cap() {
     assert!(d.gas_spent_yocto.0 <= NEAR / 10 && d.gas_spent_yocto.0 > 0);
     let per = 300 * TGAS as u128 * GAS_PRICE_BOUND; // A1-F1: whole prepaid gas
     assert_eq!(n as u128, NEAR / 10 / per, "exactly floor(cap / per-execute gas) executes");
-    // withdraw_to_owner(ft) is charged too (43 TGas each) and refused once the cap is used;
+    // withdraw_to_owner(ft) is charged too (45 TGas each, 43 before C70-42 B2's GAS_WITHDRAW_CB 12) and refused once the cap is used;
     // v1.4.3 (CAPACCT-001): so is its storage deposit to the token (MAX_STORAGE_DEPOSIT)
     let left = NEAR / 10 - d.gas_spent_yocto.0;
-    let w = 43 * TGAS as u128 * GAS_PRICE_BOUND; // v1.3.2: register + transfer + report
+    let wd = (GAS_FT_STORAGE + GAS_FT_SEND + GAS_WITHDRAW_CB + 3 * GAS_PER_ACTION) * TGAS;
+    assert_eq!(wd, 45 * TGAS, "register + transfer + report");
+    let w = wd as u128 * GAS_PRICE_BOUND; // v1.3.2: register + transfer + report
     for i in 0..(left / (w + MAX_STORAGE_DEPOSIT)) {
         ctx(me().as_str(), 0, 10 * NEAR, T0 + 1_000 + i as u64);
         c.withdraw_to_owner(Some(a("gasburner.near")), U128(1));
@@ -2450,7 +2590,7 @@ fn hardening_gas_counts_toward_daily_cap() {
     // new window: tally resets
     ctx(me().as_str(), 0, 10 * NEAR, T0 + DAY_NS + 5);
     c.withdraw_to_owner(Some(a("gasburner.near")), U128(1));
-    assert_eq!(c.get_day().gas_spent_yocto.0, 43 * TGAS as u128 * GAS_PRICE_BOUND);
+    assert_eq!(c.get_day().gas_spent_yocto.0, wd as u128 * GAS_PRICE_BOUND);
     assert_eq!(c.get_day().spent_yocto.0, MAX_STORAGE_DEPOSIT);
 }
 
@@ -2639,11 +2779,330 @@ fn a1_u05_settle_completes_for_any_result_size() {
             None,
             None,
             None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
         );
         // settlement ran: never left Pending ("000..0" = 0 used -> wNEAR order reopened;
         // oversized result = success, all used -> filled)
         assert!(c.get_order(U64(id)).is_none_or(|o| !o.pending), "{size}: order left Pending");
     }
+}
+
+/// C70-29 (F2): `op` lists exactly the stored orders that are `pending`, ascending (every path that starts or ends a
+/// fire calls this after it).
+pub(crate) fn pending_record_exact() -> Vec<u64> {
+    let mut want: Vec<u64> = order_index()
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| load_order(*id).is_some_and(|o| o.pending))
+        .collect();
+    want.sort_unstable();
+    assert_eq!(pending_order_ids(), want, "op = the pending orders");
+    want
+}
+
+/// C70-29 (F2): an order record is written and removed only by the order store (`save_order`, `drop_orders`), the
+/// one place `op` is kept, so no path can store a pending order without listing it. Every non-test source is read.
+#[test]
+fn c70_29_order_records_written_only_by_the_order_store() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            if p.is_dir() {
+                if name != "tests" {
+                    walk(&p, out);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
+                out.push((p.display().to_string(), std::fs::read_to_string(&p).unwrap()));
+            }
+        }
+    }
+    let mut files = vec![];
+    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    assert!(files.len() > 20, "{} sources", files.len());
+    // the enclosing fn of every `order_key(` use
+    let mut uses = vec![];
+    for (path, src) in &files {
+        let mut f = String::new();
+        for line in src.lines() {
+            let t = line.trim_start();
+            if let Some(rest) =
+                t.strip_prefix("fn ").or(t.strip_prefix("pub(crate) fn ")).or(t.strip_prefix("pub fn "))
+            {
+                f = rest.split('(').next().unwrap().to_string();
+            }
+            if line.contains("order_key(") {
+                uses.push(format!("{}:{f}", path.rsplit('/').next().unwrap()));
+            }
+        }
+    }
+    uses.sort();
+    assert_eq!(
+        uses,
+        ["lib.rs:drop_orders", "lib.rs:load_order", "lib.rs:order_key", "lib.rs:save_order"],
+        "an order record written outside the order store would skip `op`"
+    );
+    // the one fire that sets `pending` persists it through save_order
+    let lib = &files.iter().find(|(p, _)| p.ends_with("/src/lib.rs")).unwrap().1;
+    assert_eq!(lib.matches("order.pending = true;\n        save_order(order_id.0, &order);").count(), 1);
+    // every `pending = true` in the sources: that one, and a continuation route's (its own record, chain/exec.rs)
+    let mut sets: Vec<String> = files
+        .iter()
+        .flat_map(|(p, s)| {
+            s.lines()
+                .filter(|l| l.contains(".pending = true"))
+                .map(move |l| format!("{}: {}", p.rsplit("/src/").next().unwrap(), l.trim()))
+        })
+        .collect();
+    sets.sort();
+    assert_eq!(
+        sets,
+        ["chain/exec.rs: r.pending = true;", "lib.rs: order.pending = true;"],
+        "one place an order goes Pending"
+    );
+}
+
+/// C70-29 (F2): `op` on every path that starts or ends an order fire: the fire, a cancel while pending, a
+/// failed settle (reopen), a fill (consumed), a prune of an expired pending order; an id left in `op` for an order
+/// that is gone or not pending holds nothing; `migrate` builds `op` on a hop and keeps it on a reinstall.
+#[test]
+fn c70_29_pending_record_follows_every_path() {
+    let place = |c: &mut TradingAccount, exp: u64| {
+        c.place_order(
+            a("wrap.near"),
+            a("meme.near"),
+            U128(NEAR / 100),
+            U128(5),
+            String::new(),
+            U64(exp),
+            vec![a("v2.ref-finance.near")],
+        )
+        .0
+    };
+    let mut c = with_automation();
+    big_ctx(me().as_str(), T0 + 1);
+    let (a1, a2, a3) = (place(&mut c, T0 + 10), place(&mut c, T0 + 10), place(&mut c, T0 + 10));
+    assert!(pending_record_exact().is_empty());
+    // fire: listed
+    exec_order(&mut c, a1, order_buy_ops(NEAR / 100, 5));
+    exec_order(&mut c, a2, order_buy_ops(NEAR / 100, 5));
+    exec_order(&mut c, a3, order_buy_ops(NEAR / 100, 5));
+    assert_eq!(pending_record_exact(), vec![a1, a2, a3]);
+    assert!(crate::upgrade::in_flight());
+    // a failed settle reopens: unlisted
+    settle_order(&mut c, PromiseResult::Failed, a1);
+    assert!(!c.get_order(U64(a1)).unwrap().pending);
+    assert_eq!(pending_record_exact(), vec![a2, a3]);
+    // a fill consumes: unlisted
+    settle_order(&mut c, ok_json(NEAR / 100), a2);
+    assert!(c.get_order(U64(a2)).is_none());
+    assert_eq!(pending_record_exact(), vec![a3]);
+    // a cancel while pending: unlisted
+    ctx(me().as_str(), 0, 10 * NEAR, T0 + 2);
+    c.cancel_order(U64(a3));
+    assert!(pending_record_exact().is_empty());
+    // past the settle window (its mark is a block height): only an order can hold the account in flight
+    let hop = || {
+        testing_env!(VMContextBuilder::new()
+            .current_account_id(me())
+            .predecessor_account_id(me())
+            .account_balance(NearToken::from_yoctonear(100 * NEAR))
+            .storage_usage(100_000)
+            .block_timestamp(T0 + 3_000 * NS_PER_SEC)
+            .block_height(10_000)
+            .build())
+    };
+    hop();
+    assert!(!crate::upgrade::in_flight());
+    // a stale id (a test-only write: no path leaves one) for an order that is not pending, or gone, holds nothing
+    set_pending_order_ids(&vec![a1, 999]);
+    assert!(!crate::upgrade::in_flight());
+    set_pending_order_ids(&vec![]);
+    // an expired pending order pruned by a placement: unlisted
+    exec_order(&mut c, a1, order_buy_ops(NEAR / 100, 5));
+    assert_eq!(pending_record_exact(), vec![a1]);
+    hop();
+    assert!(crate::upgrade::in_flight(), "listed and pending: in flight from op alone");
+    big_ctx(me().as_str(), T0 + 100);
+    place(&mut c, T0 + 3_600 * NS_PER_SEC);
+    assert!(c.get_order(U64(a1)).is_none(), "pruned");
+    assert!(pending_record_exact().is_empty());
+    // migrate on a hop from 1.6.0 builds `op` from the stored orders: a pending one (a fire older code started
+    // after its door) refuses the install
+    let b1 = place(&mut c, T0 + 3_600 * NS_PER_SEC);
+    exec_order(&mut c, b1, order_buy_ops(NEAR / 100, 5));
+    let raw = |c: &TradingAccount| {
+        env::state_write(c);
+        env::storage_remove(K_ORDERS_PENDING);
+    };
+    raw(&c);
+    env::storage_write(crate::upgrade::K_STATE_VERSION, &160u32.to_le_bytes());
+    hop();
+    assert_eq!(panics(|| drop(TradingAccount::migrate())), "E_IN_FLIGHT");
+    assert_eq!(pending_order_ids(), vec![b1], "built by the hop's walk (reverted with the refusal on chain)");
+    // a reinstall reads the `op` it kept: refused while listed, installed once the fire ends
+    env::storage_write(crate::upgrade::K_STATE_VERSION, &crate::upgrade::STATE_VERSION.to_le_bytes());
+    assert_eq!(panics(|| drop(TradingAccount::migrate())), "E_IN_FLIGHT");
+    settle_order(&mut c, PromiseResult::Failed, b1);
+    hop();
+    env::state_write(&c);
+    let _ = TradingAccount::migrate();
+    assert!(pending_record_exact().is_empty());
+    // the hop with nothing pending installs, `op` absent
+    env::storage_write(crate::upgrade::K_STATE_VERSION, &160u32.to_le_bytes());
+    let _ = TradingAccount::migrate();
+    assert!(!env::storage_has_key(K_ORDERS_PENDING));
+}
+
+/// C70-29 (F2): after any sequence of place, fire, settle (fill or reopen), cancel, expiry (a later placement prunes)
+/// and UpdateOrder, `op` equals the walk's set of pending orders. Seeded (xorshift), deterministic: 300 sequences of
+/// 24 ops, each on a fresh mocked chain; a refused op is part of the sequence (a mocked panic keeps its writes, the
+/// harsher case). The contract has no cancel-all path.
+#[test]
+fn c70_29_pending_record_equals_the_walk_after_random_sequences() {
+    let mut quiet = Some(std::panic::take_hook());
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut seed: u64 = 0x7029_0025_f00d_beef;
+    let mut stats = [0usize; 4]; // fires that went pending, settles that ended one, prunes of a pending one, max op
+    for seq in 0..300u64 {
+        seed ^= seq.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let s0 = seed;
+        let r = std::thread::spawn(move || {
+            let mut x = s0 | 1;
+            let mut next = move |n: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x % n
+            };
+            let try_ = |f: &mut dyn FnMut()| drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)));
+            let mut st = [0usize; 4];
+            let mut c = with_automation();
+            let mut now = T0 + 1;
+            for step in 0..24u64 {
+                now += next(2) * NS_PER_SEC;
+                let ids: Vec<u64> = order_index().iter().map(|(id, _)| *id).collect();
+                let pick = if ids.is_empty() { 1 } else { ids[next(ids.len() as u64) as usize] };
+                let before = pending_order_ids();
+                match next(7) {
+                    0 => try_(&mut || {
+                        big_ctx(me().as_str(), now);
+                        c.place_order(
+                            a("wrap.near"),
+                            a("meme.near"),
+                            U128(NEAR / 1000),
+                            U128(5),
+                            String::new(),
+                            U64(now + (1 + next(4)) * NS_PER_SEC),
+                            vec![a("v2.ref-finance.near")],
+                        );
+                    }),
+                    1 => try_(&mut || {
+                        ctx(me().as_str(), 0, 10 * NEAR, now);
+                        // C70-28: fire on the order's current revision, so the fire path is exercised
+                        let rev = Some(U64(crate::fires::revision(pick)));
+                        c.execute_order(U64(pick), order_buy_ops(NEAR / 1000, 5), None, rev);
+                    }),
+                    k @ (2 | 3) => try_(&mut || {
+                        let res = if k == 2 { ok_json(NEAR / 1000) } else { PromiseResult::Failed };
+                        testing_env!(
+                            VMContextBuilder::new()
+                                .current_account_id(me())
+                                .predecessor_account_id(me())
+                                .signer_account_id(me())
+                                .storage_usage(STORAGE_BYTES)
+                                .account_balance(NearToken::from_yoctonear(10 * NEAR))
+                                .block_timestamp(now)
+                                .build(),
+                            near_sdk::test_vm_config(),
+                            near_sdk::RuntimeFeesConfig::test(),
+                            Default::default(),
+                            vec![res],
+                        );
+                        c.on_swap_settled(
+                            format!("order:{pick}"),
+                            U128(NEAR / 1000),
+                            U128(NEAR / 1000),
+                            U128(NEAR / 100_000),
+                            U64(D0),
+                            Some(U64(pick)),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                        );
+                    }),
+                    4 => try_(&mut || {
+                        ctx(me().as_str(), 0, 10 * NEAR, now);
+                        c.cancel_order(U64(pick));
+                    }),
+                    5 => try_(&mut || {
+                        ctx(me().as_str(), 0, 10 * NEAR, now);
+                        let amount_in = load_order(pick).map_or(U128(1), |o| o.amount_in);
+                        let u = update::OrderUpdate {
+                            order_id: U64(pick),
+                            amount_in,
+                            min_out: Some(U128(6)),
+                            trigger_meta: None,
+                            expires_at_ns: Some(U64(now + 3 * NS_PER_SEC)),
+                            max_out: None,
+                            min_mid: None,
+                            max_mid: None,
+                            dexes: None,
+                            route_mids: None,
+                            route_edges: None,
+                        };
+                        c.execute(
+                            vec![Op::UpdateOrder(u)],
+                            format!("u{step}"),
+                            U64(now + 60 * NS_PER_SEC),
+                            U128(0),
+                        );
+                    }),
+                    _ => now += 5 * NS_PER_SEC, // everything listed so far expires: the next placement prunes it
+                }
+                let after = pending_record_exact();
+                st[0] += after.iter().filter(|i| !before.contains(i)).count();
+                let gone: Vec<&u64> = before.iter().filter(|i| !after.contains(i)).collect();
+                st[1] += gone.iter().filter(|i| load_order(***i).is_some()).count();
+                st[2] += gone.iter().filter(|i| load_order(***i).is_none()).count();
+                st[3] = st[3].max(after.len());
+            }
+            st
+        })
+        .join();
+        let r = match r {
+            Ok(r) => r,
+            Err(e) => {
+                std::panic::set_hook(quiet.take().unwrap());
+                let why = e.downcast_ref::<String>().cloned().unwrap_or_default();
+                panic!("sequence {seq} (seed {s0:#x}): {why}");
+            }
+        };
+        for i in 0..3 {
+            stats[i] += r[i];
+        }
+        stats[3] = stats[3].max(r[3]);
+    }
+    std::panic::set_hook(quiet.take().unwrap());
+    println!("c70_29 property [listed by a fire, unlisted with the order kept, unlisted with it gone, max listed]: {stats:?}");
+    // the sequences reach every transition (seeded: [224, 46, 146, 2] every run)
+    assert!(stats[0] >= 200 && stats[1] >= 40 && stats[2] >= 100 && stats[3] >= 2, "{stats:?}");
 }
 
 /// A1 u06 (ported): a Pending order pruned after expiry is never reopened by a late settle.
@@ -2692,6 +3151,34 @@ mod v147_init;
 mod v148;
 mod v149;
 mod v160;
+mod v161;
+mod v170;
+mod v170_adapter;
+mod v170_audit_fixes;
+mod v170_builder;
+mod v170_chains;
+mod v170_close;
+mod v170_config;
+mod v170_convert;
+mod v170_deliver;
+mod v170_dispatch;
+mod v170_fires;
+mod v170_frozen;
+mod v170_frozen_fix;
+mod v170_gas_fit;
+mod v170_gas_key;
+mod v170_marks;
+mod v170_pages;
+mod v170_pqc;
+mod v170_r5_audit_fixes;
+mod v170_route_op;
+mod v170_routes;
+mod v170_withdraw_all;
+mod v170_wp5b;
+mod v170_wp5b_dispatch;
+mod v170_wp5b_sync;
+mod v170_wp6;
+mod v170_wp8;
 
 // ======================= v1.4.2: re-audit C1 =======================
 
@@ -2701,7 +3188,9 @@ mod v160;
 fn buy_fire_by(c: &mut TradingAccount, pk: PublicKey, id: u64) -> String {
     ctx_pk(me().as_str(), Some(pk), 0, T0 + 2);
     near_sdk::env::storage_write(b"ra", &0u128.to_le_bytes());
-    panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(id), order_buy_ops(NEAR, 5))))
+    panics(std::panic::AssertUnwindSafe(|| {
+        c.execute_order(U64(id), order_buy_ops(NEAR, 5), None, crate::tests::rev(U64(id)))
+    }))
 }
 
 fn key_cb(result: PromiseResult) {
@@ -2718,8 +3207,10 @@ fn key_cb(result: PromiseResult) {
     );
 }
 
-/// C1-M1 (revoke window): the revoked key stays a relayer (sell-only, no device methods) until
-/// its DeleteKey is confirmed by on_relayer_key_deleted.
+/// C1-M1 (revoke window): the revoked key stays a relayer (never a device) until a DeleteKey of it
+/// is confirmed by on_relayer_key_deleted. v1.7 (WP10, plan §5.12): its fire is refused at once
+/// (E_AUTOMATION_RETIRED, was: it fired until deleted); a failed DeleteKey leaves it dead, still a
+/// relayer. v1.7 (C70-81): both doors keep 1.6.0's meaning (the slot vacated, the DeleteKey sent).
 #[test]
 fn c1_m1_revoked_relayer_stays_relayer_until_deletion_confirmed() {
     for by_owner in [true, false] {
@@ -2737,11 +3228,11 @@ fn c1_m1_revoked_relayer_stays_relayer_until_deletion_confirmed() {
         assert_eq!(rs.len(), 2, "DeleteKey + on_relayer_key_deleted");
         assert_eq!(c.get_automation_key(), None);
         assert_eq!(c.get_relayer_keys(), vec![auto_pk()]);
-        // in the window: still the relayer
-        assert_eq!(buy_fire_by(&mut c, auto_pk(), id), "E_RELAYER_WEEKLY");
+        // refused at once, still a relayer
+        assert_eq!(buy_fire_by(&mut c, auto_pk(), id), "E_AUTOMATION_RETIRED");
         ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 3);
         assert_eq!(panics(std::panic::AssertUnwindSafe(|| c.lower_caps(caps(0, 0)))), "E_AUTOMATION_KEY");
-        // deletion failed -> still a relayer
+        // deletion failed -> still a relayer (dead)
         key_cb(PromiseResult::Failed);
         c.on_relayer_key_deleted(auto_pk());
         assert_eq!(c.get_relayer_keys(), vec![auto_pk()]);
@@ -2761,9 +3252,10 @@ fn c1_m1_rotation_pending_and_retired_keys_are_relayers() {
         let mut c = with_automation();
         let id = place_buy(&mut c, NEAR, 5);
         ctx("owner.near", 1, 10 * NEAR, T0 + 1);
-        c.owner_set_automation_key(new_pk.clone(), U128(NEAR));
+        c.owner_set_automation_key(new_pk.clone(), U128(NEAR), None, None);
         assert_eq!(c.get_relayer_keys(), vec![auto_pk(), new_pk.clone()]);
-        assert_eq!(buy_fire_by(&mut c, new_pk.clone(), id), "E_RELAYER_WEEKLY");
+        // v1.7 (WP10): an install in flight is a relayer that doesn't fire yet; the current key does
+        assert_eq!(buy_fire_by(&mut c, new_pk.clone(), id), "E_AUTOMATION_RETIRED");
         assert_eq!(buy_fire_by(&mut c, auto_pk(), id), "E_RELAYER_WEEKLY");
         // the owner can't make a relayer key a device key meanwhile
         ctx("owner.near", 1, 10 * NEAR, T0 + 1);
@@ -2772,11 +3264,14 @@ fn c1_m1_rotation_pending_and_retired_keys_are_relayers() {
             panics(std::panic::AssertUnwindSafe(|| c.owner_add_key(pk, KeyKind::FunctionCall))),
             "E_AUTOMATION_KEY"
         );
+        // v1.7 (WP10, review m8): the receipt 1.7.0 sends (`kind: now`; the batch holds no DeleteKey of the old key)
         key_cb(if success { PromiseResult::Successful(vec![]) } else { PromiseResult::Failed });
-        c.on_automation_set(new_pk.clone(), Some(auto_pk()), Some(true));
+        c.on_automation_set(new_pk.clone(), None, Some(true), Some("now".into()), None);
         if success {
-            assert_eq!(c.get_relayer_keys(), vec![new_pk.clone()]);
+            // the old key stays a relayer, retired (refused, never a device) until its DeleteKey is confirmed
+            assert_eq!(c.get_relayer_keys(), vec![auto_pk(), new_pk.clone()]);
             assert_eq!(c.get_automation_key(), Some(new_pk.clone()));
+            assert_eq!(buy_fire_by(&mut c, auto_pk(), id), "E_AUTOMATION_RETIRED");
         } else {
             assert_eq!(c.get_relayer_keys(), vec![auto_pk()]);
             assert_eq!(c.get_automation_key(), Some(auto_pk()));
@@ -2793,12 +3288,17 @@ fn c1_m1_role_set_bounded() {
         format!("ed25519:{}", near_sdk::bs58::encode([i; 32]).into_string()).parse().unwrap()
     };
     ctx("owner.near", 1, 10 * NEAR, T0 + 1);
-    c.owner_set_automation_key(pk(1), U128(NEAR)); // callback never arrives
+    c.owner_set_automation_key(pk(1), U128(NEAR), None, None); // callback never arrives
     assert_eq!(c.get_relayer_keys().len(), 2);
     for i in 2..MAX_RELAYER_KEYS as u8 + 2 {
         ctx("owner.near", 1, 10 * NEAR, T0 + 1);
         assert_eq!(
-            panics(std::panic::AssertUnwindSafe(|| c.owner_set_automation_key(pk(i), U128(NEAR)))),
+            panics(std::panic::AssertUnwindSafe(|| c.owner_set_automation_key(
+                pk(i),
+                U128(NEAR),
+                None,
+                None
+            ))),
             "E_AUTOMATION_BUSY"
         );
     }
@@ -2826,7 +3326,7 @@ fn c1_l3_relayer_fire_floor() {
         let id = place_sell(&mut c, 10u128.pow(24), 1);
         ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 10 + i);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            c.execute_order(U64(id), order_sell_ops(10u128.pow(24), 1))
+            c.execute_order(U64(id), order_sell_ops(10u128.pow(24), 1), None, crate::tests::rev(U64(id)))
         }));
         if r.is_ok() {
             fired += 1;
@@ -2876,7 +3376,13 @@ fn shards_buy_ops(token: &str, amount: u128, min_out: u128) -> Vec<Op> {
     vec![
         Op::NearDeposit { amount: U128(amount) },
         Op::StorageDeposit { token: a(token), amount: U128(SHARDS_REG) },
-        Op::ShardsBuy { token: a(token), amount: U128(amount), min_out: U128(min_out), gas: U64(100 * TGAS) },
+        Op::ShardsBuy {
+            token: a(token),
+            amount: U128(amount),
+            min_out: U128(min_out),
+            gas: U64(100 * TGAS),
+            pay: None,
+        },
     ]
 }
 
@@ -2902,7 +3408,7 @@ fn calls() -> Vec<(AccountId, String, near_sdk::serde_json::Value, u128, Gas, Ve
                     } => Some((
                         rcv.clone(),
                         String::from_utf8(method_name).unwrap(),
-                        near_sdk::serde_json::from_slice(&args).unwrap_or(near_sdk::serde_json::Value::Null),
+                        super::tests::v170_deliver::raw_or_json(&args),
                         attached_deposit.as_yoctonear(),
                         prepaid_gas,
                         deps.clone(),
@@ -2956,7 +3462,7 @@ proptest! {
     fn shards_buy_msg_has_exactly_six_fields(id in "\\PC{1,16}", min_out in 1u128..u128::MAX) {
         let mut c = new_shards_account();
         ctx(me().as_str(), 0, 10 * NEAR, T0 + 1);
-        let ops = vec![Op::ShardsBuy { token: a(SHARDS_T), amount: U128(NEAR / 10), min_out: U128(min_out), gas: U64(100 * TGAS) }];
+        let ops = vec![Op::ShardsBuy { token: a(SHARDS_T), amount: U128(NEAR / 10), min_out: U128(min_out), gas: U64(100 * TGAS), pay: None }];
         c.execute(ops, id.clone(), U64(T0 + 60 * NS_PER_SEC), U128(NEAR));
         let cs = calls();
         let (_, _, args, _, _, _) = cs.iter().find(|c| c.1 == "ft_transfer_call").unwrap();
@@ -3038,8 +3544,13 @@ fn shards_sell_shape() {
 #[test]
 fn shards_rejections() {
     type Case = (&'static str, Vec<Op>, bool);
-    let buy =
-        |t: &str| Op::ShardsBuy { token: a(t), amount: U128(NEAR), min_out: U128(1), gas: U64(100 * TGAS) };
+    let buy = |t: &str| Op::ShardsBuy {
+        token: a(t),
+        amount: U128(NEAR),
+        min_out: U128(1),
+        gas: U64(100 * TGAS),
+        pay: None,
+    };
     let cases: Vec<Case> = vec![
         ("E_BAD_DEX", vec![buy("evil.near")], true),
         ("E_BAD_DEX", vec![buy(SHARDS_F)], true),
@@ -3081,12 +3592,12 @@ fn shards_rejections() {
             ],
             true,
         ),
-        ("E_BAD_OP", vec![Op::ShardsBuy { token: a(SHARDS_T), amount: U128(0), min_out: U128(1), gas: U64(100 * TGAS) }], true),
-        ("E_BAD_OP", vec![Op::ShardsBuy { token: a(SHARDS_T), amount: U128(1), min_out: U128(0), gas: U64(100 * TGAS) }], true),
+        ("E_BAD_OP", vec![Op::ShardsBuy { token: a(SHARDS_T), amount: U128(0), min_out: U128(1), gas: U64(100 * TGAS), pay: None }], true),
+        ("E_BAD_OP", vec![Op::ShardsBuy { token: a(SHARDS_T), amount: U128(1), min_out: U128(0), gas: U64(100 * TGAS), pay: None }], true),
         ("E_BAD_OP", vec![shards_sell_op(SHARDS_T, 1, 0)], true),
         ("E_BAD_OP", vec![shards_sell_op(SHARDS_T, 0, 1)], true),
-        ("E_GAS", vec![Op::ShardsBuy { token: a(SHARDS_T), amount: U128(1), min_out: U128(1), gas: U64(151 * TGAS) }], true),
-        ("E_GAS", vec![Op::ShardsBuy { token: a(SHARDS_T), amount: U128(1), min_out: U128(1), gas: U64(19 * TGAS) }], true),
+        ("E_GAS", vec![Op::ShardsBuy { token: a(SHARDS_T), amount: U128(1), min_out: U128(1), gas: U64(151 * TGAS), pay: None }], true),
+        ("E_GAS", vec![Op::ShardsBuy { token: a(SHARDS_T), amount: U128(1), min_out: U128(1), gas: U64(19 * TGAS), pay: None }], true),
         ("E_GAS", vec![Op::ShardsSell { token: a(SHARDS_T), amount: U128(1), min_out: U128(1), gas: U64(101 * TGAS) }], true),
         // one swap, last
         ("E_BAD_OP", vec![shards_sell_op(SHARDS_T, 1, 1), Op::NearWithdraw { amount: U128(1) }], true),
@@ -3203,7 +3714,7 @@ fn shards_settled_fee_on_actual_output() {
 fn shards_with_automation() -> TradingAccount {
     let mut c = new_shards_account();
     ctx("owner.near", 1, 10 * NEAR, T0);
-    c.owner_set_automation_key(auto_pk(), U128(NEAR));
+    c.owner_set_automation_key(auto_pk(), U128(NEAR), None, None);
     automation_cb(&mut c, auto_pk(), true);
     c
 }
@@ -3254,11 +3765,19 @@ fn shards_orders() {
         let mut c = shards_with_automation();
         let id = place_shards_sell(&mut c);
         ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
-        assert_eq!(panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(id), ops.clone()))), code);
+        assert_eq!(
+            panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+                U64(id),
+                ops.clone(),
+                None,
+                crate::tests::rev(U64(id))
+            ))),
+            code
+        );
     }
     let id = place_shards_sell(&mut c);
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
-    c.execute_order(U64(id), vec![shards_sell_op(SHARDS_T, 10, 2 * NEAR)]);
+    c.execute_order(U64(id), vec![shards_sell_op(SHARDS_T, 10, 2 * NEAR)], None, crate::tests::rev(U64(id)));
     assert!(c.get_order(U64(id)).unwrap().pending);
     let cs = calls();
     let settle =
@@ -3274,7 +3793,7 @@ fn shards_orders() {
     assert!(get_logs().iter().any(|l| l.contains("order_reopened")));
     // fired again, credited, payout failed -> consumed, no fee
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 3);
-    c.execute_order(U64(id), vec![shards_sell_op(SHARDS_T, 10, NEAR)]);
+    c.execute_order(U64(id), vec![shards_sell_op(SHARDS_T, 10, NEAR)], None, crate::tests::rev(U64(id)));
     let s: SettleArgs = near_sdk::serde_json::from_str(&settle).unwrap();
     shards_cb_ctx(PromiseResult::Failed, 10 * NEAR);
     c.on_shards_settled(s, U128(NEAR), U128(10 * NEAR - LOCKED));
@@ -3294,7 +3813,7 @@ fn shards_orders() {
         )
         .0;
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 5);
-    c.execute_order(U64(b), shards_buy_ops(SHARDS_T, NEAR, 5));
+    c.execute_order(U64(b), shards_buy_ops(SHARDS_T, NEAR, 5), None, crate::tests::rev(U64(b)));
     let cs = calls();
     let cb = cs.iter().find(|x| x.1 == "on_swap_settled").unwrap();
     assert_eq!(cb.2["proof"], "wrap");
@@ -3316,6 +3835,14 @@ fn settle_order_proof(c: &mut TradingAccount, result: PromiseResult, id: u64, pr
         None,
         None,
         Some(proof.into()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
         None,
     );
 }

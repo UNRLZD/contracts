@@ -99,8 +99,10 @@ async fn v144_ra1_set_then_remove_batch_refused() -> anyhow::Result<()> {
 
 // ---------------- SC-8 (Low): a stuck entry can be cleared ----------------
 
-/// The RA-1 stuck state, reached on v1.4.3 code, then an upgrade: the owner clears the entry
-/// (chain-proven absent) and automation can be installed again.
+/// The RA-1 stuck state, reached on v1.4.3 code, then an upgrade. v1.7 (WP10, plan §5.12): the upgrade flags the
+/// stuck entry retired (1.6.0's leftover retirements), so it never blocks an install; its DeleteKey fails (the key
+/// doesn't exist), which 1.7.0 no longer reads as "absent" (a gas key above 1 N is still there, review M5): the entry
+/// stays, dead: refused, never a device, counted toward no limit.
 #[tokio::test]
 async fn v144_sc8_stuck_entry_cleared_after_upgrade() -> anyhow::Result<()> {
     let env = Env::new_with(Some(out("trading_account_v1_4_3")), Some(out("factory_v1_4_3"))).await?;
@@ -110,20 +112,31 @@ async fn v144_sc8_stuck_entry_cleared_after_upgrade() -> anyhow::Result<()> {
     println!("SC-8 stuck on v1.4.3: set={set}");
     assert_eq!(set, json!([k.public_key().to_string()]));
     upgrade(&env, &u, target()).await?;
+    let flags = |a: &Value, key: &str| {
+        a["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["public_key"] == key)
+            .map(|e| e["flags"].as_u64().unwrap())
+    };
+    let kpk = k.public_key().to_string();
+    assert_eq!(flags(&view(&env, &u, "get_automation").await?, &kpk), Some(2), "retired by the upgrade");
     let fresh = SecretKey::from_random(KeyType::ED25519);
     let set_fresh = json!({"public_key": fresh.public_key(), "allowance": (2 * NEAR).to_string()});
-    fails_with(&owner(&u, "owner_set_automation_key", set_fresh.clone()).await?, "E_AUTOMATION_BUSY");
+    // the install succeeds; the door's sweep sends the stuck key's DeleteKey, whose receipt fails (no such key)
+    let r = owner(&u, "owner_set_automation_key", set_fresh).await?;
+    assert!(r.is_success(), "{:?}", r.clone().into_result().err());
+    assert!(format!("{:?}", r.receipt_failures()).contains("DeleteKeyDoesNotExist"));
+    env.worker.fast_forward(3).await?;
+    let a = view(&env, &u, "get_automation").await?;
+    println!("SC-8 after the install: {a}");
+    assert_eq!(a["current"], fresh.public_key().to_string());
+    assert_eq!(flags(&a, &kpk), Some(2 | 4), "its DeleteKey failed: dead");
     let r = owner(&u, "owner_clear_relayer_key", json!({"public_key": k.public_key()})).await?;
-    println!(
-        "SC-8 clear: ok={} logs={:?}",
-        r.is_success(),
-        r.logs().iter().filter(|l| l.contains("cleared")).collect::<Vec<_>>()
-    );
     assert!(r.is_success(), "{:?}", r.clone().into_result().err());
     assert!(r.logs().iter().any(|l| l.contains("relayer_key_cleared") && l.contains("\"existed\":false")));
-    assert_eq!(view(&env, &u, "get_relayer_keys").await?, json!([]));
-    ok(owner(&u, "owner_set_automation_key", set_fresh).await?)?;
-    assert_eq!(view(&env, &u, "get_relayer_keys").await?, json!([fresh.public_key().to_string()]));
+    assert_eq!(view(&env, &u, "get_relayer_keys").await?, json!([kpk, fresh.public_key().to_string()]));
     Ok(())
 }
 
@@ -131,7 +144,9 @@ async fn v144_sc8_stuck_entry_cleared_after_upgrade() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn v144_ra3_pending_raise_rearmed_after_downgrade() -> anyhow::Result<()> {
-    let env = Env::new().await?;
+    // v1.7 (A-15): this build's predecessor door refuses code without on_code_installed (< 1.6),
+    // so the downgrade starts from the published 1.6.0 code, whose door had no guard
+    let env = Env::new_with(Some(out("trading_account_v1_6_0")), None).await?;
     let u = env.user("ra3", 10 * NEAR, (NEAR, 2 * NEAR)).await?;
     ok(owner(&u, "owner_set_caps", json!({"caps": caps_json((30 * NEAR, 60 * NEAR))})).await?)?;
     // downgrade to v1.4.2 (no delayed raises); the device lowers caps there, which can't cancel it
@@ -141,6 +156,13 @@ async fn v144_ra3_pending_raise_rearmed_after_downgrade() -> anyhow::Result<()> 
     env.worker.fast_forward(100).await?;
     let per_block = ((env.now_ns().await? - t0) / 100).max(1);
     env.worker.fast_forward(3_600_000_000_000 / per_block + 10).await?;
+    // block time varies: step on until the hour has passed (as v143 and v146 do)
+    for _ in 0..20 {
+        if env.now_ns().await? >= t0 + 3_600_000_000_000 {
+            break;
+        }
+        env.worker.fast_forward(200).await?;
+    }
     ok(u.device
         .call(&u.account, "lower_caps")
         .args_json(json!({"caps": caps_json((NEAR / 2, NEAR))}))

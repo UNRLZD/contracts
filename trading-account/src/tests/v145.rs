@@ -11,6 +11,9 @@ fn owner_ctx(now: u64) {
 
 fn upgrade_at(c: &TradingAccount, now: u64) -> TradingAccount {
     near_sdk::env::state_write(c);
+    // v1.7: older code ran in between, and its upgrade door removed `sv` (a same-version
+    // reinstall re-arms nothing, tests/v170.rs)
+    near_sdk::env::storage_remove(crate::upgrade::K_STATE_VERSION);
     ctx(me().as_str(), 0, 10 * NEAR, now);
     TradingAccount::migrate()
 }
@@ -23,12 +26,12 @@ fn upgrade_at(c: &TradingAccount, now: u64) -> TradingAccount {
 fn v145_ra4_1_clear_never_removes_current_key() {
     let mut c = new_account();
     owner_ctx(T0 + 1);
-    c.owner_set_automation_key(pk(3), U128(NEAR));
+    c.owner_set_automation_key(pk(3), U128(NEAR), None, None);
     near_sdk::env::storage_remove(b"ai"); // v1.4.3-era install
     owner_ctx(T0 + 1);
     c.owner_clear_relayer_key(pk(3));
     key_cb(PromiseResult::Successful(vec![]));
-    c.on_automation_set(pk(3), None, Some(true));
+    c.on_automation_set(pk(3), None, Some(true), None, None);
     key_cb(PromiseResult::Failed);
     c.on_relayer_key_cleared(pk(3));
     let ak = c.get_automation_key().expect("stored");
@@ -37,26 +40,29 @@ fn v145_ra4_1_clear_never_removes_current_key() {
 
 // ---------------- RA4-5 (Info) ----------------
 
-/// A raise that matured (caps unchanged since) is applied by migrate, not pushed back.
+/// A raise older code left (caps unchanged since) is applied by migrate, matured or not (v1.7, WP4:
+/// nothing is re-armed any more).
 #[test]
-fn v145_ra4_5_matured_raise_applied_not_rearmed() {
-    let mut c = new_account();
-    owner_ctx(T0 + 1);
-    c.owner_set_caps(caps(100 * NEAR, 200 * NEAR));
-    let c = upgrade_at(&c, T0 + 2 * CAPS_RAISE_DELAY_NS);
-    assert_eq!(c.get_config().caps, caps(100 * NEAR, 200 * NEAR));
-    assert!(c.get_pending_caps().is_none());
-    assert_eq!(c.caps, caps(100 * NEAR, 200 * NEAR), "written, not only shown");
+fn v145_ra4_5_raise_applied_at_migrate() {
+    let hour = 3_600 * NS_PER_SEC;
+    for later in [T0 + hour / 2, T0 + 2 * hour] {
+        let c = new_account();
+        legacy_raise(&c, caps(100 * NEAR, 200 * NEAR), T0 + hour, true);
+        let c = upgrade_at(&c, later);
+        assert_eq!(c.get_config().caps, caps(100 * NEAR, 200 * NEAR));
+        assert!(c.get_pending_caps().is_none());
+        assert_eq!(c.caps, caps(100 * NEAR, 200 * NEAR), "written, not only shown");
+    }
 }
 
 /// Caps changed by older code while the raise waited (a device lower_caps there could not cancel
 /// it): migrate cancels the raise, matured or not.
 #[test]
 fn v145_ra4_5_caps_changed_by_older_code_cancel_raise() {
-    for later in [T0 + CAPS_RAISE_DELAY_NS / 2, T0 + 2 * CAPS_RAISE_DELAY_NS] {
+    let hour = 3_600 * NS_PER_SEC;
+    for later in [T0 + hour / 2, T0 + 2 * hour] {
         let mut c = new_account();
-        owner_ctx(T0 + 1);
-        c.owner_set_caps(caps(100 * NEAR, 200 * NEAR));
+        legacy_raise(&c, caps(100 * NEAR, 200 * NEAR), T0 + hour, true);
         c.caps = caps(NEAR / 2, NEAR); // older code's lower_caps
         let c = upgrade_at(&c, later);
         assert_eq!(c.get_config().caps, caps(NEAR / 2, NEAR));
@@ -65,9 +71,11 @@ fn v145_ra4_5_caps_changed_by_older_code_cancel_raise() {
     }
 }
 
-/// Withdraw destinations still pending at migrate get a full delay from now; active ones stay.
+/// D2.4 (v1.7, WP4): withdraw destinations older code left pending become active at migrate; active
+/// ones stay (1.4.5-1.6.0 gave a pending one a full hour from the upgrade, RA4-5b).
 #[test]
-fn v145_ra4_5b_pending_destinations_rearmed() {
+fn v145_ra4_5b_pending_destinations_active_at_migrate() {
+    let hour = 3_600 * NS_PER_SEC;
     let mut c = new_account();
     owner_ctx(T0);
     let active = c.owner_add_withdraw_destination(
@@ -76,20 +84,26 @@ fn v145_ra4_5b_pending_destinations_rearmed() {
         "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin".into(),
         "DESTINATION_CHAIN".into(),
     );
-    owner_ctx(T0 + crate::intents::DEST_DELAY_NS / 2);
+    owner_ctx(T0 + hour / 2);
     let pending = c.owner_add_withdraw_destination(
         "b".into(),
         "nep141:sol.omft.near".into(),
         "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin".into(),
         "DESTINATION_CHAIN".into(),
     );
-    let now = T0 + crate::intents::DEST_DELAY_NS + 1;
+    legacy_pending_dest(pending, T0 + hour / 2 + hour);
+    let now = T0 + hour;
     let c = upgrade_at(&c, now);
     let v = c.get_withdraw_destinations();
-    let at = |id: u32| v.iter().find(|d| d.dest_id == id).unwrap().dest.active_at_ns.0;
-    assert_eq!(at(active), T0 + crate::intents::DEST_DELAY_NS, "active one untouched");
-    assert_eq!(at(pending), now + crate::intents::DEST_DELAY_NS, "pending one re-armed");
-    assert!(get_logs().iter().any(|l| l.contains("withdraw_destination_rearmed")));
+    let at = |id: u32| v.iter().find(|d| d.dest_id == id).unwrap();
+    assert_eq!(at(active).dest.active_at_ns.0, T0, "active one untouched");
+    assert_eq!(at(pending).dest.active_at_ns.0, now, "pending one active now");
+    assert!(at(pending).active);
+    let ev: Vec<String> =
+        get_logs().into_iter().filter(|l| l.contains("withdraw_destinations_active")).collect();
+    assert_eq!(ev.len(), 1, "one event for all of them");
+    assert!(ev[0].contains(&format!("\"dest_ids\":[{pending}]")), "{ev:?}");
+    assert!(!get_logs().iter().any(|l| l.contains("withdraw_destination_rearmed")));
 }
 
 // ---------------- RA4-3 (Info) ----------------
@@ -100,7 +114,7 @@ fn v145_ra4_5b_pending_destinations_rearmed() {
 fn v145_ra4_3_stale_marker_dropped_by_migrate() {
     let mut c = new_account();
     owner_ctx(T0 + 1);
-    c.owner_set_automation_key(pk(3), U128(NEAR));
+    c.owner_set_automation_key(pk(3), U128(NEAR), None, None);
     // older code's callback: ak = pk(3), marker left behind; plus a stuck legacy entry pk(5)
     near_sdk::env::storage_write(b"ak", &near_sdk::borsh::to_vec(&pk(3)).unwrap());
     near_sdk::env::storage_write(b"ar", &near_sdk::borsh::to_vec(&vec![pk(3), pk(5)]).unwrap());
@@ -130,7 +144,7 @@ fn inv69_corrupted_state_reaches_defensive_codes() {
     for (key, view) in [
         (b"ar".as_slice(), 0u8), // relayer role set
         (b"oi".as_slice(), 1),   // order index
-        (b"cp".as_slice(), 2),   // pending caps
+        (b"cp".as_slice(), 2),   // pending caps (v1.7, T4: read only by migrate, at a hop)
         (b"rw".as_slice(), 3),   // relayer week
         (b"ir".as_slice(), 4),   // init registration
     ] {
@@ -139,7 +153,11 @@ fn inv69_corrupted_state_reaches_defensive_codes() {
         let r = panics(std::panic::AssertUnwindSafe(|| match view {
             0 => drop(c.get_relayer_keys()),
             1 => drop(c.get_orders()),
-            2 => drop(c.get_pending_caps()),
+            2 => {
+                near_sdk::env::state_write(&c);
+                near_sdk::env::storage_remove(crate::upgrade::K_STATE_VERSION);
+                drop(TradingAccount::migrate())
+            }
             3 => drop(c.get_relayer_week()),
             _ => drop(c.get_init_registration()),
         }));
@@ -162,9 +180,9 @@ proptest! {
 
     /// Valid inputs never reach a defensive code: random sequences of owner / device / callback
     /// calls with valid arguments (orders, automation install / rotate / revoke / clear and their
-    /// callbacks, caps, destinations, views) either succeed or fail with a policy code.
+    /// callbacks, 1.7.0's receipt kinds, gas keys, pause, resume and retry_dead_keys, caps, destinations, views) either succeed or fail with a policy code.
     #[test]
-    fn inv69_valid_sequences_never_reach_defensive_codes(ops in proptest::collection::vec((0u8..12, 0u8..4, any::<bool>()), 1..40)) {
+    fn inv69_valid_sequences_never_reach_defensive_codes(ops in proptest::collection::vec((0u8..14, 0u8..4, any::<bool>()), 1..40)) {
         let mut c = new_account();
         let mut t = T0 + 1;
         for (op, k, flag) in ops {
@@ -172,15 +190,18 @@ proptest! {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match op {
                 0 => { ctx(me().as_str(), 0, 10 * NEAR, t); c.place_order(a("wrap.near"), a("meme.near"), U128(NEAR), U128(5), "{}".into(), U64(t + 3_600 * NS_PER_SEC), vec![a("v2.ref-finance.near")]); }
                 1 => { ctx(me().as_str(), 0, 10 * NEAR, t); c.cancel_order(U64(k as u64 + 1)); }
-                2 => { owner_ctx(t); c.owner_set_automation_key(pk(k + 1), U128(NEAR)); }
-                3 => { key_cb(if flag { PromiseResult::Successful(vec![]) } else { PromiseResult::Failed }); c.on_automation_set(pk(k + 1), None, Some(flag)); }
-                4 => { owner_ctx(t); c.owner_revoke_automation(); }
+                2 => { owner_ctx(t); c.owner_set_automation_key(pk(k + 1), U128(NEAR), None, None); }
+                3 => { key_cb(if flag { PromiseResult::Successful(vec![]) } else { PromiseResult::Failed }); c.on_automation_set(pk(k + 1), None, Some(flag), [None, Some("now".into()), Some("next".into()), Some("refill".into())][k as usize].clone(), (k == 1).then_some(4)); }
+                4 => { owner_ctx(t); if flag { c.owner_revoke_automation() } else { c.owner_pause_automation() } }
                 5 => { key_cb(if flag { PromiseResult::Successful(vec![]) } else { PromiseResult::Failed }); c.on_relayer_key_deleted(pk(k + 1)); }
                 6 => { owner_ctx(t); c.owner_clear_relayer_key(pk(k + 1)); }
                 7 => { key_cb(if flag { PromiseResult::Successful(vec![]) } else { PromiseResult::Failed }); c.on_relayer_key_cleared(pk(k + 1)); }
                 8 => { owner_ctx(t); c.owner_set_caps(caps((k as u128 + 1) * NEAR, (k as u128 + 2) * NEAR)); }
                 9 => { ctx(me().as_str(), 0, 10 * NEAR, t); c.lower_caps(caps(NEAR, 2 * NEAR)); }
                 10 => { owner_ctx(t); c.owner_remove_key(pk(k + 1)); }
+                // v1.7 (WP10): the slot's other doors
+                11 => { ctx("anyone.near", 0, 10 * NEAR, t); c.retry_dead_keys(); }
+                12 => { owner_ctx(t); if flag { c.owner_resume_automation() } else { c.owner_set_automation_key(pk(k + 1), U128(0), Some(true), None) } }
                 _ => { ctx(me().as_str(), 0, 10 * NEAR, t); let _ = (c.get_relayer_keys(), c.get_orders(), c.get_pending_caps(), c.get_config(), c.get_relayer_week(), c.get_init_registration()); }
             }));
             if let Err(e) = r {

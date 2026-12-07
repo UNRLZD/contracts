@@ -1,6 +1,6 @@
 //! Factory: create (one batch), E_EXISTS, E_MIN_FUNDING, refund on failure, admin codes.
 use integration_tests::*;
-use near_workspaces::types::{Gas, KeyType, NearToken, SecretKey};
+use near_workspaces::types::{KeyType, NearToken, SecretKey};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -15,10 +15,16 @@ async fn create_account_shape() -> anyhow::Result<()> {
     assert_eq!(env.global_hash(&u.account).await?, Some(env.code_hash.clone()));
     let bal = env.near_balance(&u.account).await?;
     // whole deposit (+ small gas reward) minus the wNEAR registration paid from it in init
-    // v1.2: also 0.1 NEAR locked on the DCL-kind DEX (0.5 deposited, 0.4 withdrawn)
+    // (v1.2-1.6: also 0.1 NEAR locked on the DCL-kind DEX; 1.7.0 registers nothing on DCL, DCL240-1)
     // v1.2.1: minus the factory entry storage (~0.00074 NEAR) kept by the factory
-    let lo = 2 * NEAR - STORAGE - NEAR / 10 - NEAR / 1000;
-    assert!((lo..lo + 2 * NEAR / 1000).contains(&bal), "whole deposit transferred: {bal}");
+    // UNR-D-01 (2A): zero factory treasury subsidy; the newly created account funds its own config
+    // allocation (`platform_paid == 0`) directly from its creation deposit.
+    let ps: serde_json::Value = env.worker.view(&u.account, "get_platform_state").await?.json()?;
+    assert_eq!(ps["allocated"], json!(true), "config self-allocated from initial deposit");
+    let paid: u128 = ps["platform_paid"].as_str().unwrap().parse()?;
+    assert_eq!(paid, 0, "factory paid 0 subsidy (2A)");
+    let lo = 2 * NEAR - STORAGE - NEAR / 100;
+    assert!((lo..=2 * NEAR).contains(&bal), "whole deposit minus self-funded storage transferred: {bal}");
     let sb: serde_json::Value =
         env.wrap.view("storage_balance_of").args_json(json!({"account_id": u.account})).await?.json()?;
     assert_eq!(sb["total"], json!(STORAGE.to_string()), "v1.1: init registered the account on wNEAR");
@@ -66,7 +72,7 @@ async fn create_errors_and_refund() -> anyhow::Result<()> {
             .call(env.factory.id(), "create_account")
             .args_json(json!({"device_public_key": pk, "caps": caps_json((NEAR, NEAR))}))
             .deposit(NearToken::from_yoctonear(dep))
-            .gas(Gas::from_tgas(100))
+            .gas(CREATE_GAS)
             .transact()
     };
     fails_with(&create(NEAR / 5 - 1).await?, "E_MIN_FUNDING");

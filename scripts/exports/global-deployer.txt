@@ -1,0 +1,5 @@
+# global-deployer (mocks/global-deployer/src/lib.rs) exact method exports (I-6)
+deploy
+stage
+publish
+install

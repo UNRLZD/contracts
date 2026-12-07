@@ -128,12 +128,12 @@ async fn withdrawals_and_caps() -> anyhow::Result<()> {
     .await?;
     assert_eq!(env.ft_balance(env.wrap.id(), dest.id()).await?, 0);
     assert_eq!(env.near_balance(dest.id()).await? - n0, NEAR / 4);
-    // owner may raise caps (v1.4.3: pending for 1 h, see v143.rs); device may only lower
-    let before = env.config(acc).await?["caps"].clone();
+    // owner may raise caps (v1.7, WP4, T4: at once; 1.4.3-1.6.0 held a raise 1 h, see v143.rs);
+    // device may only lower
     owner_call(&u, "owner_set_caps", json!({"caps": caps_json((10 * NEAR, 20 * NEAR))})).await?;
-    assert_eq!(env.config(acc).await?["caps"], before);
+    assert_eq!(env.config(acc).await?["caps"], caps_json((10 * NEAR, 20 * NEAR)));
     let p: serde_json::Value = env.worker.view(acc, "get_pending_caps").await?.json()?;
-    assert_eq!(p["caps"], caps_json((10 * NEAR, 20 * NEAR)));
+    assert!(p.is_null());
     ok(d.call(acc, "lower_caps").args_json(json!({"caps": caps_json((NEAR, NEAR))})).transact().await?)?;
     fails_with(
         &d.call(acc, "lower_caps").args_json(json!({"caps": caps_json((NEAR, 2 * NEAR))})).transact().await?,
@@ -150,7 +150,7 @@ async fn upgrade_path_via_owner_upgrade() -> anyhow::Result<()> {
     ok(env.exec(d, acc, env.buy_ops(NEAR / 2, 1, true), "pre", NEAR).await?)?;
     let spent = env.day_spent(&u).await?;
     assert_eq!(env.global_hash(acc).await?, Some(env.code_hash.clone()));
-    assert_eq!(env.config(acc).await?["version"], "1.6.0");
+    assert_eq!(env.config(acc).await?["version"], "1.7.0");
 
     let v2 = env.deploy_global(out("trading_account_upgrade_test")).await?;
     // only the owner, with 1 yocto; device key can't even call it
@@ -167,18 +167,7 @@ async fn upgrade_path_via_owner_upgrade() -> anyhow::Result<()> {
         .await?)?;
     assert_eq!(env.global_hash(acc).await?, Some(env.code_hash.clone()));
 
-    // R2-09: the owner doors wait out the "pre" swap's settle window (100 blocks)
-    fails_with(
-        &u.owner
-            .call(acc, "owner_upgrade")
-            .args_json(json!({"code_hash": v2}))
-            .deposit(NearToken::from_yoctonear(1))
-            .gas(Gas::from_tgas(100))
-            .transact()
-            .await?,
-        "E_IN_FLIGHT",
-    );
-    env.worker.fast_forward(100).await?;
+    // R2-09, C70-58: the "pre" swap has settled, so nothing holds the door (live: v170_marks.rs)
     owner_call(&u, "owner_upgrade", json!({"code_hash": v2})).await?;
     assert_eq!(env.global_hash(acc).await?, Some(v2.clone()));
     let cfg = env.config(acc).await?;

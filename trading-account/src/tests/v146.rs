@@ -8,25 +8,28 @@ fn owner_ctx(now: u64) {
 
 fn upgrade_at(c: &TradingAccount, now: u64) -> TradingAccount {
     near_sdk::env::state_write(c);
+    // v1.7: older code ran in between, and its upgrade door removed `sv` (a same-version
+    // reinstall re-arms nothing, tests/v170.rs)
+    near_sdk::env::storage_remove(crate::upgrade::K_STATE_VERSION);
     ctx(me().as_str(), 0, 10 * NEAR, now);
     TradingAccount::migrate()
 }
 
 // ---------------- RA5-1 (Low) ----------------
 
-/// A matured raise with no base (requested under v1.4.3/v1.4.4 code) after the caps were
-/// lowered under older code: re-armed as in v1.4.4, never applied at once.
+/// A raise with no base (requested under v1.4.3/v1.4.4 code) after the caps were lowered under
+/// older code: v1.7 (WP4, T4) drops it, matured or not; the device's lower stands (1.4.6-1.6.0
+/// re-armed it, as v1.4.4 did).
 #[test]
-fn v146_ra5_1_matured_raise_without_base_rearmed() {
+fn v146_ra5_1_raise_without_base_dropped() {
+    let hour = 3_600 * NS_PER_SEC;
     let mut c = new_account();
-    owner_ctx(T0 + 1);
-    c.owner_set_caps(caps(100 * NEAR, 200 * NEAR));
-    near_sdk::env::storage_remove(b"cb"); // written by v1.4.3/v1.4.4 code: no base
+    legacy_raise(&c, caps(100 * NEAR, 200 * NEAR), T0 + hour, false);
     c.caps = caps(NEAR / 2, NEAR); // a device lower_caps under <= v1.4.2 code
-    let later = T0 + 2 * CAPS_RAISE_DELAY_NS;
-    let c = upgrade_at(&c, later);
-    assert_eq!(c.get_config().caps, caps(NEAR / 2, NEAR), "the device's lower was undone");
-    assert_eq!(c.get_pending_caps().expect("re-armed").active_at_ns.0, later + CAPS_RAISE_DELAY_NS);
+    let c = upgrade_at(&c, T0 + 2 * hour);
+    assert_eq!(c.get_config().caps, caps(NEAR / 2, NEAR), "the device's lower stands");
+    assert!(c.get_pending_caps().is_none());
+    assert!(get_logs().iter().any(|l| l.contains("caps_raise_cancelled")));
 }
 
 // ---------------- RA5-4 (Info) ----------------
@@ -35,35 +38,30 @@ fn v146_ra5_1_matured_raise_without_base_rearmed() {
 /// that happens to equal the current caps must not make a newer, base-less raise apply.
 #[test]
 fn v146_ra5_4_stale_base_equal_by_coincidence_not_applied() {
-    let mut c = new_account();
-    owner_ctx(T0 + 1);
-    c.owner_set_caps(caps(100 * NEAR, 200 * NEAR));
+    let hour = 3_600 * NS_PER_SEC;
+    let c = new_account();
+    legacy_raise(&c, caps(100 * NEAR, 200 * NEAR), T0 + hour, false);
     // v1.4.4 code rewrote the raise (no base) and left a v1.4.5 base equal to today's caps
     near_sdk::env::storage_write(b"cb", &near_sdk::borsh::to_vec(&caps(2 * NEAR, 5 * NEAR)).unwrap());
-    let later = T0 + 2 * CAPS_RAISE_DELAY_NS;
-    let c = upgrade_at(&c, later);
-    assert_eq!(c.get_config().caps, caps(2 * NEAR, 5 * NEAR));
-    assert!(c.get_pending_caps().is_some(), "re-armed, not applied");
+    let c = upgrade_at(&c, T0 + 2 * hour);
+    assert_eq!(c.get_config().caps, caps(2 * NEAR, 5 * NEAR), "not applied");
+    assert!(c.get_pending_caps().is_none());
     assert!(!near_sdk::env::storage_has_key(b"cb"), "stale base dropped");
+    assert!(!near_sdk::env::storage_has_key(b"cp"), "raise dropped");
 }
 
-/// With no raise pending, a leftover base is removed by migrate; a bound base survives a re-arm
-/// and still cancels the raise if the caps change before the next upgrade.
+/// With no raise pending, a leftover base is removed by migrate; a raise bound to its base applies.
 #[test]
 fn v146_ra5_4_base_bound_to_its_raise() {
     let c = new_account();
     near_sdk::env::storage_write(b"cb", &near_sdk::borsh::to_vec(&caps(1, 1)).unwrap());
     let _ = upgrade_at(&c, T0 + 1);
     assert!(!near_sdk::env::storage_has_key(b"cb"));
-    let mut c = new_account();
-    owner_ctx(T0 + 1);
-    c.owner_set_caps(caps(100 * NEAR, 200 * NEAR));
-    let mut c = upgrade_at(&c, T0 + 2); // pending: re-armed, base re-bound
-    assert!(c.get_pending_caps().is_some());
-    c.caps = caps(NEAR / 2, NEAR); // older code lowers them before the next upgrade
-    let c = upgrade_at(&c, T0 + 3 * CAPS_RAISE_DELAY_NS);
-    assert!(c.get_pending_caps().is_none(), "cancelled");
-    assert_eq!(c.get_config().caps, caps(NEAR / 2, NEAR));
+    let c = new_account();
+    legacy_raise(&c, caps(100 * NEAR, 200 * NEAR), T0 + 3_600 * NS_PER_SEC, true);
+    let c = upgrade_at(&c, T0 + 2);
+    assert_eq!(c.get_config().caps, caps(100 * NEAR, 200 * NEAR));
+    assert!(c.get_pending_caps().is_none());
 }
 
 // ---------------- RA5-2 (Low) ----------------
@@ -97,22 +95,20 @@ fn v146_ra5_7_withdraw_cap_event_null_when_unset() {
     );
 }
 
-/// RA6-1: the base must belong to the CURRENT raise. A v1.4.6 raise A leaves a base bound to A;
-/// older code then replaces the pending raise with B (no base of its own). B matures; at the
-/// upgrade it must be re-armed (not applied, not cancelled) and A's base dropped. Fails with the
-/// `.filter(|(_, bound)| *bound == p)` line in `migrate` removed.
+/// RA6-1: the base must belong to the CURRENT raise. A raise A leaves a base bound to A; older
+/// code then replaces the pending raise with B (no base of its own). At the upgrade B is never
+/// applied through A's base: v1.7 (WP4) drops it and A's base (1.4.6-1.6.0 re-armed B). Fails with
+/// the `.filter(|(_, bound)| *bound == p)` line in `migrate` removed.
 #[test]
 fn v146_ra6_1_base_bound_to_replaced_raise_ignored() {
-    let mut c = new_account();
+    let c = new_account();
     let before = c.get_config().caps;
-    owner_ctx(T0 + 1);
-    c.owner_set_caps(caps(100 * NEAR, 200 * NEAR)); // raise A, base bound to A
+    legacy_raise(&c, caps(100 * NEAR, 200 * NEAR), T0 + 3_600 * NS_PER_SEC, true); // raise A, base bound to A
     let b = PendingCaps { caps: caps(300 * NEAR, 400 * NEAR), active_at_ns: U64(T0 + 5) };
     near_sdk::env::storage_write(b"cp", &near_sdk::borsh::to_vec(&b).unwrap()); // older code: raise B
-    let later = T0 + 2 * CAPS_RAISE_DELAY_NS;
-    let c = upgrade_at(&c, later);
+    let c = upgrade_at(&c, T0 + 2 * 3_600 * NS_PER_SEC);
     assert_eq!(c.caps, before, "raise B applied through A's base");
-    let p = c.get_pending_caps().expect("B re-armed");
-    assert_eq!((p.caps, p.active_at_ns.0), (caps(300 * NEAR, 400 * NEAR), later + CAPS_RAISE_DELAY_NS));
+    assert!(c.get_pending_caps().is_none());
     assert!(!near_sdk::env::storage_has_key(b"cb"), "A's base dropped");
+    assert!(!near_sdk::env::storage_has_key(b"cp"), "B dropped");
 }

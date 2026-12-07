@@ -18,17 +18,20 @@
 //! (`route_held`), never spent by another route.
 use crate::msg::{self, DexKind, Swap};
 use crate::venues::{self, CurveTrade};
-use crate::{Dex, Op};
+use crate::Op;
 use near_sdk::json_types::{U128, U64};
 use near_sdk::serde::{Deserialize, Serialize};
-use near_sdk::{near, serde_json, AccountId};
+use near_sdk::{near, AccountId};
 
 pub mod exec;
 pub mod quote;
+pub mod rebase;
+pub mod route;
 pub mod store;
 #[cfg(test)]
 mod tests;
 
+pub use rebase::*;
 pub use store::*;
 
 pub const E_CHAIN_SAME_DEX: &str = "E_CHAIN_SAME_DEX";
@@ -47,25 +50,62 @@ pub const E_ORDER_MID: &str = "E_ORDER_MID";
 pub const TGAS: u64 = 1_000_000_000_000;
 /// Gas of a `q.ft_balance_of(self)` view.
 pub const GAS_CHAIN_VIEW: u64 = 5;
-/// Static gas of each chain callback (on_chain_start / on_chain_leg1 / on_chain_mid).
-pub const GAS_CHAIN_CB: u64 = 10;
+/// Static gas of `on_chain_funded`, `on_cont_pulled` and `on_cont_swapped`, each on its own. Card queue-contract WP5b
+/// Q-E (a budget below 2x its measured burn is raised, docs/contracts/ta-170-config-pages.md:508-509): 10 -> 12, 2x
+/// `on_cont_pulled`'s 5.905 TGas with loading at 2.0 MB (tests/tests/v170_wp5b_rows.rs `wp5b_flatness`, the 1Click
+/// continuation, 24 Nov 2026; the same fresh, at Typical and at the Q4 ceiling). WP5b max inputs (CTO 25 Nov 11:02Z,
+/// 13:38Z: the max-input worst at most half the budget): 12 -> 20, 2x `on_cont_pulled`'s Held exit at a full `rh`,
+/// 9.680 TGas at 2.0 MB (tests/tests/v170_wp5b_rows.rs `wp5b_cb_gas_chain_cb_at_max_inputs`, the worst of the three
+/// users, asserts the equality); Round 6 delta: 20 -> 21 after `on_cont_pulled` Held exit measured 10.047 TGas at 2.0 MB.
+pub const GAS_CHAIN_CB: u64 = 21;
+/// The step callbacks of a 1.6.0-shaped Chain receipt (`on_chain_start` -> `on_chain_leg1` -> `on_chain_mid`, a
+/// receipt 1.6.0 code started): 1.6.0's GAS_CHAIN_CB, kept so this code never asks such a receipt for more gas than
+/// 1.6.0 gave it (cca18512 chain/exec.rs:101-105 `budgets`).
+pub const GAS_CHAIN_CB_160: u64 = 10;
 /// Per scheduled function-call action (send + exec fees), as `GAS_PER_ACTION`.
 pub const GAS_ACTION: u64 = 5;
-/// Everything a Chain attaches besides its two legs: 2 views, 3 step callbacks, the settle
-/// callback, 6 action fees. Measured in the sandbox (venues_chain.rs `chain_gas_probe`).
-pub const CHAIN_OVERHEAD_TGAS: u64 = 2 * GAS_CHAIN_VIEW + 3 * GAS_CHAIN_CB + GAS_CHAIN_CB + 6 * GAS_ACTION;
+/// Everything a Chain attaches besides its two legs: 2 views, the step callback and the settle callback
+/// (v1.7, the lean Chain: `on_chain_measured` and `on_chain_settled`, each loading at `WASM_MAX_BYTES` +
+/// its measured burn + the margin; 1.6.0: three 10 TGas step callbacks and a 10 TGas settle, 80 in all),
+/// 6 action fees. Each burn is measured in the sandbox (tests/tests/v170_chains.rs).
+pub const CHAIN_OVERHEAD_TGAS: u64 = 2 * GAS_CHAIN_VIEW
+    + exec::GAS_CHAIN_MEASURED_CB.div_ceil(TGAS)
+    + exec::GAS_CHAIN_SETTLED_CB.div_ceil(TGAS)
+    + 6 * GAS_ACTION;
 /// Funding a 1Click deposit address (wrap.ft_transfer_call to the verifier) + its callback.
 pub const GAS_FUND: u64 = 50 + GAS_CHAIN_CB + GAS_ACTION;
 /// `withdraw_quote{}` of a Q-paired Shards token (ft_transfer + resolve_ft_payout). Measured on the
 /// real 0.2.0 template (venues_chain.rs `shards_*_quoted_chains`): withdraw 2.4 + Q transfer 1.7
 /// TGas; `sell_exact_in` 5.9 TGas; a Q-paid buy (ft_on_transfer) 3.0 TGas.
 pub const GAS_SHARDS_Q_WITHDRAW: u64 = 50;
-/// Max total gas of a Chain op (legs + overhead): prepaid 300 minus execute's own overhead (15),
-/// the swap-callback budget and the op's action fee.
-pub const MAX_CHAIN_GAS: u64 = 300 - 15 - 10 - 2 * GAS_ACTION;
+/// v1.7 (C3, NL-09; docs/contracts/ta-170-no-limit-sweep.md §0.1): the protocol's gas per transaction
+/// and per receipt, `max_total_prepaid_gas` = `max_gas_burnt` = 1,000 TGas (EXPERIMENTAL_protocol_config,
+/// protocol 86, block 218,906,356; docs/facts/external-facts.md A1). Our one compiled gas ceiling.
+pub const MAX_TX_GAS_TGAS: u64 = 1_000;
+/// Max total gas of a Chain op (legs + overhead): the transaction's gas minus execute's own overhead
+/// (15), the swap-callback budget and the op's action fee. 1.6.0 sized this on 300 TGas (265); v1.7
+/// (C3) on the protocol's 1,000, so only each leg's family ceiling bounds a Chain (the prepaid gas
+/// still has to cover it: `check_gas`). No Chain 1.6.0 accepted stops fitting (§5.6). The swap-callback budget is
+/// GAS_CALLBACK (card queue-contract, gas-fit: no literal); execute's own is GAS_OVERHEAD (WP5b Q-E: 19).
+pub const MAX_CHAIN_GAS: u64 =
+    MAX_TX_GAS_TGAS - crate::policy::GAS_OVERHEAD / TGAS - crate::GAS_CALLBACK - 2 * GAS_ACTION;
+/// v1.7 (C3, NL-03): a sanity bound on a typed Plach leg's swaps (each about 28.6 TGas at the venue,
+/// docs/money-flows/plach-only-tokens.md §13, so gas binds first: 8 hops stay under Plach's 265).
+pub const MAX_PLACH_HOPS: usize = 8;
+/// v1.7 (C3): a Plach program id and a pool message (a base64 borsh u32 today) are short strings.
+pub const MAX_PLACH_FIELD: usize = 64;
 
 /// A leg: exactly one existing swap op body (routing C.1).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(
+    near_sdk::borsh::BorshSerialize,
+    near_sdk::borsh::BorshDeserialize,
+    Serialize,
+    Deserialize,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[borsh(crate = "near_sdk::borsh")]
 #[serde(crate = "near_sdk::serde", deny_unknown_fields)]
 pub enum ChainLeg {
     FtTransferCall {
@@ -109,9 +149,196 @@ pub enum ChainLeg {
         signed_quote: String,
         signature: String,
     },
+    /// v1.7 (C3, NL-03; owner 2026-10-08, master sequence §7b: "Plach as Chain leg 2"). Leg 2 only: Q
+    /// through Plach, the operations built by the contract (`plach_leg_msg`, never a string patch):
+    /// the first swap spends exactly the leg's input (`ExactIn(credited)`), each later one the
+    /// previous output (`OutputOfLastIn`), the last swap's constraint and a `Withdraw` of its asset to
+    /// this account (`Full{at_least}`) carry `min_out`. Sent as `q.ft_transfer_call{receiver_id: dex,
+    /// amount: credited, msg}`; re-parsed by the Plach parser before dispatch. Op amount: none (the
+    /// contract's). A rebased order fires it as a plain `FtTransferCall` to `dex`.
+    PlachSwap {
+        dex: AccountId,
+        swaps: Vec<PlachHop>,
+        min_out: U128,
+        gas: U64,
+    },
+    /// v1.7 (C70-42, ta-170-route-op.md §1.3): a route leg only (refused in a Chain, `leg_info`). Rhea classic
+    /// through `hops`, the body built by the contract (`route::rhea_leg_msg`) for the leg's written amount and
+    /// minimum, and re-parsed by the classic parser.
+    RheaSwap {
+        dex: AccountId,
+        hops: Vec<RheaPathHop>,
+        gas: U64,
+    },
+    /// v1.7 (C70-42, §1.3): a route leg only (refused in a Chain). Rhea DCL through `pool_ids`, paying the leg's
+    /// destination token; built by `route::dcl_leg_msg` and re-parsed by the DCL parser.
+    DclSwap {
+        dex: AccountId,
+        pool_ids: Vec<String>,
+        gas: U64,
+    },
+    /// v1.7 (queue-contract): a route leg only (refused in a Chain). Adapter through opaque `route` bytes;
+    /// built by `route::adapter_leg_msg` and re-parsed by the Adapter parser. Appended last after DclSwap.
+    AdapterSwap {
+        dex: AccountId,
+        route: String,
+        gas: U64,
+    },
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+/// v1.7 (C70-42): one action of a typed Rhea classic leg: the pool and the token it pays (its input is the leg's
+/// input, then the previous hop's output).
+#[derive(
+    near_sdk::borsh::BorshSerialize,
+    near_sdk::borsh::BorshDeserialize,
+    Serialize,
+    Deserialize,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[borsh(crate = "near_sdk::borsh")]
+#[serde(crate = "near_sdk::serde", deny_unknown_fields)]
+pub struct RheaPathHop {
+    pub pool_id: u64,
+    pub token_out: AccountId,
+}
+
+/// v1.7 (C3): one swap of a typed Plach leg: the program (`dex_id`), the pool (`message`, as the
+/// router sends it) and the Plach asset ids in and out (`near` or `nep141:<token>`).
+#[derive(
+    near_sdk::borsh::BorshSerialize,
+    near_sdk::borsh::BorshDeserialize,
+    Serialize,
+    Deserialize,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[borsh(crate = "near_sdk::borsh")]
+#[serde(crate = "near_sdk::serde", deny_unknown_fields)]
+pub struct PlachHop {
+    pub dex_id: String,
+    pub message: String,
+    pub asset_in: String,
+    pub asset_out: String,
+}
+
+/// v1.7 (C3, NL-03): a typed Plach leg's operations for an input of `amount` (built here, never
+/// patched): the shape the Intear router sends (recorded NEAR -> SHITZU -> BLACKDRAGON route,
+/// packages/ws-protocol/src/pool-price.test.ts) with `ExactIn(amount)` first and no referrer.
+pub fn plach_leg_msg(swaps: &[PlachHop], amount: u128, min_out: u128) -> String {
+    #[derive(Serialize)]
+    #[serde(crate = "near_sdk::serde")]
+    enum PlachAmt {
+        Amount(PlachIn),
+        OutputOfLastIn,
+    }
+    #[derive(Serialize)]
+    #[serde(crate = "near_sdk::serde")]
+    struct PlachIn {
+        #[serde(rename = "ExactIn")]
+        exact_in: String,
+    }
+    #[derive(Serialize)]
+    #[serde(crate = "near_sdk::serde")]
+    struct SwapSimple<'a> {
+        dex_id: &'a str,
+        message: &'a str,
+        asset_in: &'a str,
+        asset_out: &'a str,
+        amount: PlachAmt,
+        constraint: Option<String>,
+    }
+    #[derive(Serialize)]
+    #[serde(crate = "near_sdk::serde")]
+    struct FullAmt {
+        #[serde(rename = "Full")]
+        full: FullMin,
+    }
+    #[derive(Serialize)]
+    #[serde(crate = "near_sdk::serde")]
+    struct FullMin {
+        at_least: String,
+    }
+    #[derive(Serialize)]
+    #[serde(crate = "near_sdk::serde")]
+    struct Withdraw<'a> {
+        asset_id: &'a str,
+        amount: FullAmt,
+        to: Option<()>,
+        rescue_address: Option<()>,
+    }
+    #[derive(Serialize)]
+    #[serde(crate = "near_sdk::serde")]
+    enum PlachOp<'a> {
+        SwapSimple(SwapSimple<'a>),
+        Withdraw(Withdraw<'a>),
+    }
+    #[derive(Serialize)]
+    #[serde(crate = "near_sdk::serde")]
+    struct Msg<'a> {
+        operations: Vec<PlachOp<'a>>,
+    }
+    let n = swaps.len();
+    let mut ops: Vec<PlachOp<'_>> = swaps
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let amt = if i == 0 {
+                PlachAmt::Amount(PlachIn { exact_in: amount.to_string() })
+            } else {
+                PlachAmt::OutputOfLastIn
+            };
+            PlachOp::SwapSimple(SwapSimple {
+                dex_id: &h.dex_id,
+                message: &h.message,
+                asset_in: &h.asset_in,
+                asset_out: &h.asset_out,
+                amount: amt,
+                constraint: (i + 1 == n).then(|| min_out.to_string()),
+            })
+        })
+        .collect();
+    if let Some(last) = swaps.last() {
+        ops.push(PlachOp::Withdraw(Withdraw {
+            asset_id: &last.asset_out,
+            amount: FullAmt { full: FullMin { at_least: min_out.to_string() } },
+            to: None,
+            rescue_address: None,
+        }));
+    }
+    near_sdk::serde_json::to_string(&Msg { operations: ops }).unwrap_or_else(|_| crate::fail("E_JSON"))
+}
+
+/// v1.7 (C3): a typed Plach leg's input token: its first swap's `nep141:` asset (Q is a NEP-141;
+/// native NEAR is never a Chain's Q).
+fn plach_leg_input(swaps: &[PlachHop]) -> Option<AccountId> {
+    swaps.first()?.asset_in.strip_prefix("nep141:")?.parse().ok()
+}
+
+/// v1.7 (C3): the tokens a typed Plach leg passes through (each asset, `near` as wNEAR), for rule 5.
+fn plach_leg_tokens(swaps: &[PlachHop], wrap: &AccountId) -> Vec<String> {
+    let tok = |a: &str| {
+        if a == "near" {
+            wrap.to_string()
+        } else {
+            a.strip_prefix("nep141:").unwrap_or(a).to_string()
+        }
+    };
+    swaps.iter().flat_map(|h| [tok(&h.asset_in), tok(&h.asset_out)]).collect()
+}
+
+#[derive(
+    near_sdk::borsh::BorshSerialize,
+    near_sdk::borsh::BorshDeserialize,
+    Serialize,
+    Deserialize,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[borsh(crate = "near_sdk::borsh")]
 #[serde(crate = "near_sdk::serde", deny_unknown_fields)]
 pub struct Chain {
     pub leg1: ChainLeg,
@@ -132,7 +359,8 @@ pub struct ContTerms {
     pub min_final: U128,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(test, derive(Serialize))]
 #[serde(crate = "near_sdk::serde", deny_unknown_fields)]
 pub struct IntentsSwap {
     pub signed_quote: String,
@@ -184,48 +412,60 @@ pub struct LegInfo {
     /// AUDIT-S1: NEAR the leg's plan spends besides its counted input (an Aidols-family venue
     /// `storage_deposit`, Vista's buy extra): counted as spend, as a single-hop curve op counts it.
     pub extra_spend: u128,
+    /// v1.7 (UNR-E-05): true when this leg pays its NEAR output in wNEAR (`Plan::pays_wnear`).
+    pub pays_wnear: bool,
 }
 
 pub struct Env<'a> {
     pub me: &'a AccountId,
     pub wrap: &'a AccountId,
-    pub allow: &'a [Dex],
+    /// The venue table planning resolves against, with the overlay entries' planning data (`quote`,
+    /// `token_rule`; plan §3.4): at dispatch the effective table (WP5b: read row by row as venues are named); in a
+    /// callback the rows its dispatch froze, or STATE's base table for a 1.6.0 receipt (v1.7, WP5 5e).
+    pub allow: &'a dyn venues::Table,
     pub referrer: &'a AccountId,
     pub fee_bps: u16,
     pub now_ns: u64,
 }
 
-fn dex_kind(allow: &[Dex], id: &AccountId) -> Option<DexKind> {
+fn dex_kind(allow: &dyn venues::Table, id: &AccountId) -> Option<DexKind> {
     allow
+        .hits(id)
         .iter()
+        .map(|h| &h.dex)
         .find(|d| &d.id == id && !venues::is_factory_entry(d.kind))
         .map(|d| d.kind)
         .or_else(|| venues::token_curve_kind(allow, id))
 }
 
 fn ctx<'a>(e: &'a Env) -> venues::Ctx<'a> {
-    venues::Ctx { me: e.me, wrap: e.wrap, fee_bps: e.fee_bps, now_ns: e.now_ns, order_min_out: None }
+    venues::Ctx {
+        me: e.me,
+        wrap: e.wrap,
+        fee_bps: e.fee_bps,
+        now_ns: e.now_ns,
+        order_min_out: None,
+        table: e.allow,
+    }
 }
 
 /// Pools and hop tokens of a Rhea classic / DCL msg (for rule 5), best effort on other kinds.
 fn hops(kind: DexKind, m: &str) -> (Vec<String>, Vec<String>) {
-    let v: serde_json::Value = serde_json::from_str(m).unwrap_or_default();
     let mut pools = vec![];
     let mut toks = vec![];
     match kind {
         DexKind::RheaClassic => {
-            for a in v["actions"].as_array().into_iter().flatten() {
-                pools.push(format!("classic:{}", a["pool_id"]));
-                for k in ["token_in", "token_out"] {
-                    if let Some(t) = a[k].as_str() {
-                        toks.push(t.to_string());
-                    }
+            if let Ok(hs) = msg::rhea_hops(m) {
+                for a in hs {
+                    pools.push(format!("classic:{}", a.pool_id));
+                    toks.push(a.token_in.to_string());
+                    toks.push(a.token_out.to_string());
                 }
             }
         }
         DexKind::RheaDcl => {
-            for p in v["Swap"]["pool_ids"].as_array().into_iter().flatten() {
-                if let Some(p) = p.as_str() {
+            if let Ok(ps) = msg::dcl_pools(m) {
+                for p in ps {
                     pools.push(format!("dcl:{p}"));
                     let mut it = p.split('|');
                     for t in [it.next(), it.next()].into_iter().flatten() {
@@ -259,29 +499,22 @@ pub fn leg_info(e: &Env, leg: &ChainLeg, leg2: bool) -> Result<LegInfo, &'static
                 return Err(if leg2 { E_CHAIN_LEG2_AMOUNT } else { "E_BAD_OP" });
             }
             let kind = dex_kind(e.allow, receiver_id).ok_or("E_BAD_DEX")?;
-            let s: Swap = match kind {
-                DexKind::RheaClassic | DexKind::RheaDcl | DexKind::Plach => msg::parse(
-                    kind,
-                    m,
-                    &msg::Ctx { self_id: e.me, wrap: e.wrap, token_in: token, referrer: e.referrer },
-                )?,
-                DexKind::ShardsToken => return Err("E_BAD_DEX"),
-                _ => crate::msg_venues::parse(
-                    kind,
-                    m,
-                    &crate::msg_venues::VCtx {
-                        self_id: e.me,
-                        wrap: e.wrap,
-                        token_in: token,
-                        receiver: receiver_id,
-                        referrer: e.referrer,
-                    },
-                )?,
-            };
+            // v1.7 (WP1, A-01 / UNR-C-01): a raw leg only into Rhea classic, DCL, Plach or Adapter (a curve
+            // leg is a typed CurveBuy / CurveSell)
+            if !matches!(kind, DexKind::RheaClassic | DexKind::RheaDcl | DexKind::Plach | DexKind::Adapter) {
+                return Err(msg::E_RAW_TRANSFER);
+            }
+            let s: Swap = msg::parse(
+                kind,
+                m,
+                &msg::Ctx { self_id: e.me, wrap: e.wrap, token_in: token, referrer: e.referrer },
+            )?;
             if leg2 {
-                let v: serde_json::Value = serde_json::from_str(m).unwrap_or_default();
                 let fixed = match kind {
-                    DexKind::RheaClassic => !v["actions"][0]["amount_in"].is_null(),
+                    DexKind::RheaClassic => msg::rhea_hops(m)
+                        .ok()
+                        .and_then(|hs| hs.into_iter().next())
+                        .is_some_and(|a| a.amount_in.is_some()),
                     // Plach operations fix or sweep inner balances: never a leg 2
                     DexKind::Plach => true,
                     _ => false,
@@ -290,12 +523,20 @@ pub fn leg_info(e: &Env, leg: &ChainLeg, leg2: bool) -> Result<LegInfo, &'static
                     return Err(E_CHAIN_LEG2_AMOUNT);
                 }
             }
-            let max = match kind {
-                DexKind::RheaClassic => crate::MAX_SWAP_GAS_RHEA,
-                DexKind::RheaDcl => crate::MAX_SWAP_GAS_DCL,
-                DexKind::Plach => crate::MAX_SWAP_GAS_PLACH,
-                _ => venues::MAX_CURVE_GAS,
-            };
+            // v1.7 (WP1, A-11 / UNR-C-16, P-03): a Chain leg 1 and a continuation swap spend exactly
+            // their amount; a leg 2 takes the measured Q through one action fixing none
+            let input = if kind == DexKind::Plach { format!("nep141:{token}") } else { token.to_string() };
+            msg::spend(
+                kind,
+                m,
+                &input,
+                if leg2 { msg::Spend::Measured } else { msg::Spend::Exact(amount.0) },
+            )?;
+            // v1.7 (C3, §5.6): a leg's family ceiling here; the venue's effective `max_gas_tgas`
+            // (1.6.0's cap by default, a setting up to this ceiling) binds at the dispatch
+            // (`Dispatch::leg`). 1.6.0 compiled the default caps here, so a raised setting never
+            // reached a Chain leg (a DCL leg at 151-250 TGas was refused)
+            let max = u64::from(crate::platform::model::gas_bounds(kind).ceiling);
             if gas.0 > max * TGAS || gas.0 < crate::MIN_SWAP_GAS * TGAS {
                 return Err("E_GAS");
             }
@@ -316,6 +557,7 @@ pub fn leg_info(e: &Env, leg: &ChainLeg, leg2: bool) -> Result<LegInfo, &'static
                 native_out: 1,
                 measured: None,
                 extra_spend: 0,
+                pays_wnear: false,
             })
         }
         ChainLeg::CurveBuy(t) | ChainLeg::CurveSell(t) => {
@@ -358,6 +600,7 @@ pub fn leg_info(e: &Env, leg: &ChainLeg, leg2: bool) -> Result<LegInfo, &'static
                 native_out: p.native_out,
                 measured,
                 extra_spend: p.spend.saturating_sub(p.counted),
+                pays_wnear: p.pays_wnear,
             })
         }
         ChainLeg::PlachDepositNear { dex, amount, msg: m, gas } => {
@@ -371,6 +614,8 @@ pub fn leg_info(e: &Env, leg: &ChainLeg, leg2: bool) -> Result<LegInfo, &'static
                 return Err("E_BAD_OP");
             }
             let s = msg::parse_plach_near(m, e.me, e.wrap, e.referrer)?;
+            // v1.7 (WP1, P-03): exactly the deposit
+            msg::spend(DexKind::Plach, m, "near", msg::Spend::Exact(amount.0))?;
             if gas.0 > crate::MAX_SWAP_GAS_PLACH * TGAS || gas.0 < crate::MIN_SWAP_GAS * TGAS {
                 return Err("E_GAS");
             }
@@ -389,6 +634,7 @@ pub fn leg_info(e: &Env, leg: &ChainLeg, leg2: bool) -> Result<LegInfo, &'static
                 native_out: amount.0,
                 measured: None,
                 extra_spend: 0,
+                pays_wnear: false,
             })
         }
         ChainLeg::ShardsSell { token, amount, min_out, gas }
@@ -397,7 +643,12 @@ pub fn leg_info(e: &Env, leg: &ChainLeg, leg2: bool) -> Result<LegInfo, &'static
             if sell == leg2 {
                 return Err(E_CHAIN_LEG);
             }
-            if !e.allow.iter().any(|d| d.kind == DexKind::ShardsToken && msg::shards_token_of(&d.id, token)) {
+            if !e
+                .allow
+                .hits(token)
+                .iter()
+                .any(|h| h.dex.kind == DexKind::ShardsToken && msg::shards_token_of(&h.dex.id, token))
+            {
                 return Err("E_BAD_DEX");
             }
             if leg2 && amount.0 != 0 {
@@ -406,7 +657,13 @@ pub fn leg_info(e: &Env, leg: &ChainLeg, leg2: bool) -> Result<LegInfo, &'static
             if (!leg2 && amount.0 == 0) || min_out.0 == 0 {
                 return Err("E_BAD_OP");
             }
-            let max = if sell { crate::MAX_SWAP_GAS_SHARDS_SELL } else { crate::MAX_SWAP_GAS_SHARDS_BUY };
+            // v1.7 (C3): a buy's ceiling is the family's (the setting binds at the dispatch); a sell keeps its
+            // own compiled 100 TGas (as the plain ShardsSell op)
+            let max = if sell {
+                crate::MAX_SWAP_GAS_SHARDS_SELL
+            } else {
+                u64::from(crate::platform::model::gas_bounds(DexKind::ShardsToken).ceiling)
+            };
             if gas.0 > max * TGAS || gas.0 < crate::MIN_SWAP_GAS * TGAS {
                 return Err("E_GAS");
             }
@@ -427,10 +684,94 @@ pub fn leg_info(e: &Env, leg: &ChainLeg, leg2: bool) -> Result<LegInfo, &'static
                 native_out: 1,
                 measured: None,
                 extra_spend: 0,
+                pays_wnear: false,
             })
         }
-        ChainLeg::IntentsFund { .. } => Err(E_CHAIN_LEG),
+        // v1.7 (C70-42): the route's typed legs are never a Chain's
+        ChainLeg::IntentsFund { .. }
+        | ChainLeg::RheaSwap { .. }
+        | ChainLeg::DclSwap { .. }
+        | ChainLeg::AdapterSwap { .. } => Err(E_CHAIN_LEG),
+        ChainLeg::PlachSwap { dex, swaps, min_out, gas } => {
+            // v1.7 (C3, NL-03): a Chain's second leg only (its input is the contract's measured Q)
+            if !leg2 {
+                return Err(E_CHAIN_LEG);
+            }
+            // the body the leg sends is built for a placeholder input (re-built and re-parsed with the real one at
+            // dispatch)
+            plach_swap_info(e, dex, swaps, *min_out, *gas, 1, false)
+        }
     }
+}
+
+/// v1.7 (C3, NL-03): a typed Plach leg's checks, its body built for an input of `amount` and read back by the Plach
+/// parser (its final asset, minimum, recipients, referrer). A Chain's leg 2 spends a `nep141:` asset; a route's layer 1
+/// leg may also spend native NEAR (`near_ok`, C70-42 §1.3: sent as `deposit_near`).
+fn plach_swap_info(
+    e: &Env,
+    dex: &AccountId,
+    swaps: &[PlachHop],
+    min_out: U128,
+    gas: U64,
+    amount: u128,
+    near_ok: bool,
+) -> Result<LegInfo, &'static str> {
+    if dex_kind(e.allow, dex) != Some(DexKind::Plach) {
+        return Err("E_BAD_DEX");
+    }
+    if swaps.is_empty() || swaps.len() > MAX_PLACH_HOPS || min_out.0 == 0 {
+        return Err("E_BAD_OP");
+    }
+    // a path: each swap spends the previous one's output; short ids only
+    let linked = swaps.windows(2).all(|w| w[1].asset_in == w[0].asset_out);
+    let fits = |f: &str, max: usize| !f.is_empty() && f.len() <= max;
+    let short = swaps.iter().all(|h| {
+        fits(&h.dex_id, MAX_PLACH_FIELD)
+            && fits(&h.message, MAX_PLACH_FIELD)
+            && fits(&h.asset_in, crate::MAX_ASSET_ID_LEN)
+            && fits(&h.asset_out, crate::MAX_ASSET_ID_LEN)
+    });
+    if !linked || !short {
+        return Err(msg::E_BAD_MSG);
+    }
+    let near = near_ok && swaps[0].asset_in == "near";
+    let token_in = if near { e.wrap.clone() } else { plach_leg_input(swaps).ok_or(msg::E_BAD_MSG)? };
+    if &token_in == e.me {
+        return Err("E_BAD_OP");
+    }
+    if gas.0 > crate::MAX_SWAP_GAS_PLACH * TGAS || gas.0 < crate::MIN_SWAP_GAS * TGAS {
+        return Err("E_GAS");
+    }
+    let m = plach_leg_msg(swaps, amount, min_out.0);
+    let s = if near {
+        msg::parse_plach_near(&m, e.me, e.wrap, e.referrer)?
+    } else {
+        msg::parse(
+            DexKind::Plach,
+            &m,
+            &msg::Ctx { self_id: e.me, wrap: e.wrap, token_in: &token_in, referrer: e.referrer },
+        )?
+    };
+    if s.min_out != min_out.0 {
+        return Err(msg::E_BAD_MSG);
+    }
+    Ok(LegInfo {
+        dex: dex.clone(),
+        token_in: token_in.to_string(),
+        out: s.out,
+        out_is_near: s.out_is_near,
+        min_out: s.min_out,
+        amount: if near { amount } else { 0 },
+        gas: gas.0,
+        pools: swaps.iter().map(|h| format!("plach:{}:{}", h.dex_id, h.message)).collect(),
+        hop_tokens: plach_leg_tokens(swaps, e.wrap),
+        near_in: near,
+        proof: if near { "plach_near" } else { "token" },
+        native_out: if near { amount } else { 1 },
+        measured: None,
+        extra_spend: 0,
+        pays_wnear: false,
+    })
 }
 
 /// A validated Chain.
@@ -445,6 +786,8 @@ pub struct ChainPlan {
     /// NEAR-leg accounting: spend counted (leg 1 NEAR input), reserved fee, native outflow.
     pub counted: u128,
     pub fee: u128,
+    /// v1.7 (C70-40): the base `fee` is reserved on (0: no fee here), a builder's reserve's too.
+    pub fee_base: u128,
     pub native_out: u128,
     /// AUDIT-S1: the legs' extra spend (storage, buy extras), counted as spend but never returned
     /// on a refund (as `Plan.spend - Plan.counted` of a single-hop curve op).
@@ -543,14 +886,14 @@ pub fn check_chain(
         return Err(E_CHAIN_GAS);
     }
     // NEAR leg: buys = leg 1 input, sells = leg 2 output (fee on the min_final bound)
-    let (counted, fee) = if l1.near_in {
-        (l1.amount, crate::policy::bps(l1.amount, e.fee_bps))
+    let (counted, fee, fee_base) = if l1.near_in {
+        (l1.amount, crate::policy::bps(l1.amount, e.fee_bps), l1.amount)
     } else if out_is_near && fund.is_none() {
         let base = order_floor.map_or(c.min_final.0, |f| f.min(c.min_final.0));
-        (0, crate::policy::bps(base, e.fee_bps))
+        (0, crate::policy::bps(base, e.fee_bps), base)
     } else {
         // IntentsFund sells: the fee is charged on the wNEAR pulled (continuation)
-        (0, 0)
+        (0, 0, 0)
     };
     // V16-04: the native NEAR leg 1 attaches (the planned deposit). Leg 2 is paid in Q: a
     // payable leg 2 is refused.
@@ -567,6 +910,7 @@ pub fn check_chain(
         fund,
         counted,
         fee,
+        fee_base,
         native_out,
         extra_spend,
         gas,
@@ -600,10 +944,36 @@ pub fn check_chain_order(
     Ok(())
 }
 
-/// A plain order (no stored legs) can never fire a Chain, and a Chain order only a Chain.
-pub fn check_order_kind(has_via: bool, ops: &[Op]) -> Result<(), &'static str> {
+/// v1.7 (WP1, MS6): the targets of the storage pre-calls a Chain's curve legs plan (an Aidols-family
+/// registration on the token the leg delivers), leg 1's then leg 2's (planned with a probe amount, as
+/// `leg_info`).
+pub fn leg_pre_calls(e: &Env, c: &Chain) -> Vec<AccountId> {
+    let mut out = vec![];
+    for (leg, l2) in [(&c.leg1, false), (&c.leg2, true)] {
+        if let ChainLeg::CurveBuy(t) | ChainLeg::CurveSell(t) = leg {
+            let probe = CurveTrade { amount: U128(if l2 { 1 } else { t.amount.0 }), ..t.clone() };
+            if let Ok(p) = venues::plan(e.allow, matches!(leg, ChainLeg::CurveBuy(_)), &probe, &ctx(e)) {
+                let trade = p.calls.last().map(|x| x.receiver.clone());
+                out.extend(
+                    p.calls
+                        .into_iter()
+                        .filter(|x| x.method == "storage_deposit" && Some(&x.receiver) != trade.as_ref())
+                        .map(|x| x.receiver),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// A plain order fires neither Chain nor Route, a Chain order only a Chain, and a Route order only a Route.
+pub fn check_order_kind(has_via: bool, has_route: bool, ops: &[Op]) -> Result<(), &'static str> {
+    if has_via && has_route {
+        return Err(E_ORDER_OPS);
+    }
     let chain = ops.iter().any(|o| matches!(o, Op::Chain(_)));
-    if chain != has_via {
+    let route = ops.iter().any(|o| matches!(o, Op::Route(_)));
+    if chain != has_via || route != has_route {
         return Err(E_ORDER_OPS);
     }
     Ok(())
@@ -635,22 +1005,43 @@ pub fn check_via(
     Ok(())
 }
 
-/// The optional `via` field of `place_order`'s JSON args (absent / null = a plain order).
-pub fn via_from_input() -> Option<OrderVia> {
-    #[derive(Deserialize)]
-    #[serde(crate = "near_sdk::serde")]
-    struct A {
-        #[serde(default)]
-        via: Option<OrderVia>,
+/// `place_order`'s `via` as JSON: `OrderVia`'s fields, and v1.7's optional `rate` (O-04), stored apart
+/// (`rr`) so `OrderVia`'s borsh layout is unchanged.
+#[derive(Deserialize)]
+#[serde(crate = "near_sdk::serde", deny_unknown_fields)]
+struct ViaIn {
+    q: AccountId,
+    leg1_dex: AccountId,
+    leg2_dex: AccountId,
+    min_mid: U128,
+    max_mid: U128,
+    #[serde(default)]
+    rate: Option<ChainRate>,
+}
+
+/// The optional `via` field of `place_order`'s JSON args (absent / null = a plain order), with its
+/// optional `rate`.
+pub fn parse_via(b: &[u8]) -> Option<(OrderVia, Option<ChainRate>)> {
+    if b == b"null" {
+        return None;
     }
-    let input = near_sdk::env::input().filter(|i| !i.is_empty())?;
-    serde_json::from_slice::<A>(&input).unwrap_or_else(|_| near_sdk::env::panic_str("E_BAD_ORDER")).via
+    let v: ViaIn = near_sdk::serde_json::from_slice(b).unwrap_or_else(|_| near_sdk::env::panic_str("E_BAD_ORDER"));
+    Some((
+        OrderVia {
+            q: v.q,
+            leg1_dex: v.leg1_dex,
+            leg2_dex: v.leg2_dex,
+            min_mid: v.min_mid,
+            max_mid: v.max_mid,
+        },
+        v.rate,
+    ))
 }
 
 /// V16-10: a leg DEX that can't be a Chain / continuation leg: Kelytra (its round trip lives in
 /// callbacks a Chain never runs) and Nearrr (buys run the tax view -> buy chain; a Nearrr sell pays
 /// native NEAR, which is never a route's Q).
-pub fn chain_venue_ok(allow: &[Dex], d: &AccountId) -> bool {
+pub fn chain_venue_ok(allow: &dyn venues::Table, d: &AccountId) -> bool {
     !matches!(
         venues::resolve(allow, d),
         Some(venues::Venue::Kelytra | venues::Venue::Factory(venues::FactoryPad::Nearrr))
@@ -659,7 +1050,7 @@ pub fn chain_venue_ok(allow: &[Dex], d: &AccountId) -> bool {
 
 /// V16-10: `place_order(via)`: no leg on a venue whose trade is a callback chain (Kelytra;
 /// Nearrr NEAR buys). A fire of such a leg is refused anyway (`leg_info`); this refuses the order.
-pub fn check_via_venues(v: &OrderVia, allow: &[Dex]) -> Result<(), &'static str> {
+pub fn check_via_venues(v: &OrderVia, allow: &dyn venues::Table) -> Result<(), &'static str> {
     if [&v.leg1_dex, &v.leg2_dex].into_iter().all(|d| chain_venue_ok(allow, d)) {
         Ok(())
     } else {

@@ -206,7 +206,8 @@ async fn intents_device_path() -> anyhow::Result<()> {
     let (lq, lsig) = live("quote-live-wd-intents");
 
     // ---- config (owner only) ----
-    fails_with(&c.withdraw(0, NEAR, &lq, &lsig).await?, "E_ONECLICK_UNSET");
+    // v1.6.1: no E_ONECLICK_UNSET any more (compiled-in default); no destination yet
+    fails_with(&c.withdraw(0, NEAR, &lq, &lsig).await?, "E_DEST_INACTIVE");
     for bad in [
         json!({"keys": [], "max_slippage_bps": 100}),
         json!({"keys": [MANAGER], "max_slippage_bps": 301}),
@@ -230,7 +231,8 @@ async fn intents_device_path() -> anyhow::Result<()> {
     let got: Value = env.worker.view(&ta, "get_oneclick_config").await?.json()?;
     assert_eq!(got["keys"], json!([MANAGER]));
 
-    // ---- destinations: owner adds (1h delay), device may only remove ----
+    // ---- destinations: owner adds (v1.7, WP4, D2: usable at once; 1.4.1-1.6.0: 1 h later), device
+    // may only remove ----
     let add = |label: &str, rt: &str| json!({"label": label, "asset": SOL, "recipient": SOL_RCPT, "recipient_type": rt});
     let r = c.owner("owner_add_withdraw_destination", add("sol", "DESTINATION_CHAIN")).await?;
     assert_eq!(okr(r)?.json::<u32>()?, 0);
@@ -248,23 +250,17 @@ async fn intents_device_path() -> anyhow::Result<()> {
     let ds: Value = env.worker.view(&ta, "get_withdraw_destinations").await?.json()?;
     assert_eq!(ds.as_array().unwrap().len(), 1);
     assert_eq!(ds[0]["dest_id"], 0);
-    assert_eq!(ds[0]["active"], false);
+    assert_eq!(ds[0]["active"], true, "D2.1: active from the add");
     let active_at: u64 = ds[0]["active_at_ns"].as_str().unwrap().parse()?;
-    assert!(active_at >= now + HOUR_NS, "1h activation delay");
-    // inactive for the first hour
-    fails_with(&c.withdraw(0, NEAR, &lq, &lsig).await?, "E_DEST_INACTIVE");
+    assert!(active_at >= now && active_at <= env.now_ns().await?, "D2.1: no activation delay");
+    // a destination never added (or removed) stays refused (D2.2, D2.3)
     fails_with(&c.withdraw(9, NEAR, &lq, &lsig).await?, "E_DEST_INACTIVE");
+    fails_with(&c.withdraw(15, NEAR, &lq, &lsig).await?, "E_DEST_INACTIVE");
     // the device cannot add destinations (not in its key's method list)
     let r =
         u.device.call(&ta, "owner_add_withdraw_destination").args_json(add("x", "INTENTS")).transact().await;
     assert!(format!("{r:?}").contains("MethodNameMismatch"));
 
-    // ---- one hour later ----
-    while env.now_ns().await? < active_at {
-        env.worker.fast_forward(2_000).await?;
-    }
-    let ds: Value = env.worker.view(&ta, "get_withdraw_destinations").await?.json()?;
-    assert_eq!(ds[0]["active"], true);
     wrap(&env, &u, 4 * NEAR).await?;
     let trading_spent = env.day_spent(&u).await?;
 
@@ -436,7 +432,7 @@ async fn intents_owner_path_and_upgrade() -> anyhow::Result<()> {
         .gas(Gas::from_tgas(100))
         .transact()
         .await?)?;
-    assert_eq!(env.config(&ta).await?["version"], "1.6.0");
+    assert_eq!(env.config(&ta).await?["version"], "1.7.0");
     assert_eq!(env.day_spent(&u).await?, spent);
     let c = Ctx { env: &env, u: &u, intents: intents.clone(), n: Default::default() };
     assert_eq!(env.worker.view(&ta, "get_oneclick_config").await?.json::<Option<Value>>()?, None);
@@ -481,6 +477,9 @@ async fn intents_owner_path_and_upgrade() -> anyhow::Result<()> {
         .call(&ta, "owner_add_key")
         .args_json(json!({"public_key": sk.public_key(), "kind": "FunctionCall"}))
         .deposit(NearToken::from_yoctonear(1))
+        // the terminal's 1.7.0 attach (DOOR_ADD_KEY, @nt/trade ownerDoorGasTgas); the 20 TGas hand-set here
+        // on 8 Nov is under on_key_added's reserve GAS_KEY_ADDED_CB, about 36.4 TGas (C70-42 B2)
+        .gas(Gas::from_tgas(DOOR_ADD_KEY))
         .transact()
         .await?)?;
     let dev2 = Account::from_secret_key(ta.clone(), sk, &env.worker);
@@ -523,10 +522,7 @@ async fn b1_setup(env: &Env, name: &str) -> anyhow::Result<(User, AccountId)> {
     )
     .await?)?;
     ok(own("owner_add_withdraw_destination", json!({"label": "btc", "asset": "nep141:btc.omft.near", "recipient": "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "recipient_type": "DESTINATION_CHAIN"})).await?)?;
-    let active_at = env.now_ns().await? + HOUR_NS;
-    while env.now_ns().await? < active_at {
-        env.worker.fast_forward(2_000).await?;
-    }
+    // v1.7 (WP4, D2.1): both usable at once (1.4.1-1.6.0 waited an hour here)
     wrap(env, &u, 4 * NEAR).await?;
     Ok((u, intents))
 }
@@ -741,5 +737,263 @@ async fn c1_l1_l2_default_loss_and_freshness() -> anyhow::Result<()> {
     let mut m = quote(&ta, NEAR, &addr(62), now + 72 * HOUR_NS);
     m["timestamp"] = iso(env.now_ns().await?).into();
     ok(c.signed_withdraw(NEAR, &m).await?)?;
+    Ok(())
+}
+
+/// v1.6.1: an account on the published mainnet 1.6.0 code (fixture fetched by code hash
+/// `53kXHafS…`, sha256 3c231eb8… = docs/contract-report.md) upgrades with every piece of state
+/// kept. While unset, the compiled-in 1Click key replaces E_ONECLICK_UNSET; an owner override
+/// still wins. R4: an unwrap-only execute below RESERVE is refused on 1.6.0 and runs on 1.6.1.
+#[tokio::test]
+async fn v161_upgrade_from_1_6_0_keeps_state_and_uses_the_default() -> anyhow::Result<()> {
+    let env = Env::new_with(Some(out("trading_account_v1_6_0")), None).await?;
+    let intents = install_intents(&env).await?;
+    assert_eq!(intents.as_str(), "intents.near", "the default verifier is the real id");
+    let a = env.user("da", 8 * NEAR, (5 * NEAR, 5 * NEAR)).await?; // never sets a 1Click config
+    let b = env.user("db", 8 * NEAR, (5 * NEAR, 5 * NEAR)).await?; // owner override (test key)
+    let (ca, cb) = (
+        Ctx { env: &env, u: &a, intents: intents.clone(), n: Default::default() },
+        Ctx { env: &env, u: &b, intents: intents.clone(), n: Default::default() },
+    );
+    let dest =
+        json!({"label": "sol", "asset": SOL, "recipient": SOL_RCPT, "recipient_type": "DESTINATION_CHAIN"});
+    for (c, u) in [(&ca, &a), (&cb, &b)] {
+        assert_eq!(env.config(&u.account).await?["version"], "1.6.0");
+        ok(c.owner("owner_add_withdraw_destination", dest.clone()).await?)?;
+        wrap(&env, u, 3 * NEAR).await?;
+        // an open order and a withdraw cap: state the upgrade must keep
+        let exp = env.now_ns().await? + 30 * 24 * HOUR_NS;
+        ok(u.device
+            .call(&u.account, "place_order")
+            .args_json(json!({"token_in": env.wrap.id(), "token_out": env.meme.id(), "amount_in": "1000", "min_out": "1",
+                "trigger_meta": "{\"kind\":\"limit\"}", "expires_at_ns": exp.to_string(), "dexes": [env.rhea.id()]}))
+            .gas(Gas::from_tgas(30))
+            .transact()
+            .await?)?;
+        ok(c.owner("owner_set_withdraw_cap", json!({"daily_cap_yocto": (4 * NEAR).to_string()})).await?)?;
+    }
+    ok(cb
+        .owner(
+            "owner_set_oneclick_config",
+            json!({"keys": [pk_str(&test_key())], "max_slippage_bps": 300, "intents": intents}),
+        )
+        .await?)?;
+    let active_at = env.now_ns().await? + HOUR_NS;
+    while env.now_ns().await? < active_at {
+        env.worker.fast_forward(2_000).await?;
+    }
+    let (lq, lsig) = live("quote-live-wd-intents");
+    // 1.6.0: no config = E_ONECLICK_UNSET (every account the app created)
+    fails_with(&ca.withdraw(0, NEAR, &lq, &lsig).await?, "E_ONECLICK_UNSET");
+
+    // R4 red on 1.6.0: native NEAR at RESERVE, the unwrap's own gas takes it under
+    let reserve: u128 = 50_000_000_000_000_000_000_000;
+    // owner takes native NEAR down to RESERVE (re-read: gas refunds of earlier device txs land
+    // after the view)
+    for _ in 0..4 {
+        let v = env.worker.view_account(&a.account).await?;
+        let l = v.balance.as_yoctonear() - v.storage_usage as u128 * 10u128.pow(19);
+        if l <= reserve + NEAR / 1000 {
+            break;
+        }
+        ok(a.owner
+            .call(&a.account, "owner_withdraw")
+            .args_json(json!({"token": null, "amount": (l - reserve).to_string(), "to": a.owner.id()}))
+            .deposit(NearToken::from_yoctonear(1))
+            .gas(Gas::from_tgas(100))
+            .transact()
+            .await?)?;
+        env.worker.fast_forward(3).await?;
+    }
+    // since NEP-536 a tx buys its prepaid gas at 10 x the gas price up front (1e9 yocto a gas here), so a 300 TGas tx
+    // can't even be bought from ~RESERVE: the unwrap attaches its 1.7.0 need exactly (`ceiling::exec_tgas`: the run 15
+    // + GAS_OVERHEAD 28 = 43, ~0.044 N up front; 1.6.x's 40 is E_GAS on 1.7.0). The clients' margin (+10, 53 TGas,
+    // ~0.054 N) can't be bought from RESERVE (0.05 N) either; the app's Convert attaches EXECUTE_GAS_TGAS 150 and is
+    // offered only above RESERVE + its up front (packages/trade limits.ts:128, spendable.ts convertNativeNeed), so this
+    // row is the contract's rule (R4), not a client sequence
+    async fn unwrap(env: &Env, u: &User, id: &str) -> anyhow::Result<ExecutionFinalResult> {
+        let exp = env.now_ns().await? + 60_000_000_000;
+        let ops = json!([{"NearWithdraw": {"amount": NEAR.to_string()}}]);
+        let tgas = ceiling::exec_tgas(&ops);
+        Ok(u.device
+            .call(&u.account, "execute")
+            .args_json(json!({"ops": ops, "client_order_id": id, "expires_at_ns": exp.to_string(), "max_in_yocto": "0"}))
+            .gas(Gas::from_tgas(tgas))
+            .transact()
+            .await?)
+    }
+    fails_with(&unwrap(&env, &a, "u0").await?, "E_RESERVE");
+
+    // snapshot of every view the upgrade must keep (get_config minus its version)
+    async fn snap(env: &Env, ta: &AccountId) -> anyhow::Result<Vec<Value>> {
+        let mut out = vec![];
+        for m in [
+            "get_withdraw_destinations",
+            "get_oneclick_config",
+            "get_orders",
+            "get_withdraw_day",
+            "get_day",
+            "get_relayer_keys",
+            "get_auto_upgrade",
+            "get_owner_auth",
+            "get_relayer_week",
+        ] {
+            let mut v = env.worker.view(ta, m).await?.json::<Value>()?;
+            if m == "get_auto_upgrade" {
+                // v1.7 (A-15, U4): the upgrade records the installed hash and the state version;
+                // asserted separately below
+                let o = v.as_object_mut().unwrap();
+                o.remove("installed");
+                o.remove("state_version");
+                // v1.7 (C70-22, end state 2: "an auto-upgrade apply at once"): the 72 h delay is
+                // gone; asserted separately below
+                o.remove("delay_ns");
+            }
+            if m == "get_orders" {
+                // v1.7: an order view adds the `revision` execute_order names (additive); a kept 1.6.0 order is at 0
+                for o in v.as_array_mut().unwrap() {
+                    if let Some(r) = o.as_object_mut().unwrap().remove("revision") {
+                        assert_eq!(r, "0", "{ta}: a kept order starts at revision 0");
+                    }
+                }
+            }
+            out.push(v);
+        }
+        let mut cfg = env.config(ta).await?;
+        cfg.as_object_mut().unwrap().remove("version");
+        out.push(cfg);
+        out.push(json!(env.ft_balance(env.wrap.id(), ta).await?.to_string()));
+        out.push(json!(env.access_keys(ta).await?.len()));
+        Ok(out)
+    }
+    let before = (snap(&env, &a.account).await?, snap(&env, &b.account).await?);
+
+    // ---- upgrade both accounts to this build (1.6.1) ----
+    let v161 = env.deploy_global(out("trading_account")).await?;
+    for u in [&a, &b] {
+        ok(u.owner
+            .call(&u.account, "owner_upgrade")
+            .args_json(json!({"code_hash": v161}))
+            .deposit(NearToken::from_yoctonear(1))
+            .gas(Gas::from_tgas(300))
+            .transact()
+            .await?)?;
+        assert_eq!(env.config(&u.account).await?["version"], "1.7.0");
+        assert_eq!(env.global_hash(&u.account).await?.as_deref(), Some(v161.as_str()));
+        // v1.7: this hop runs through 1.6.0's predecessor door, which records no `ch` (the A-15
+        // residual: `ch` keeps the 1.6.0 hash until a 1.7.0 door installs); migrate writes sv 170
+        let au: Value = env.worker.view(&u.account, "get_auto_upgrade").await?.json()?;
+        assert_eq!(au["installed"], code_hash(&out("trading_account_v1_6_0")).as_str());
+        assert_eq!(au["state_version"], 170);
+        assert_eq!(au["delay_ns"], "0", "no auto-upgrade wait (C70-22)");
+    }
+    let after = (snap(&env, &a.account).await?, snap(&env, &b.account).await?);
+    assert_eq!(before.1, after.1, "b: state kept");
+    assert_eq!(before.0, after.0, "a: state kept");
+
+    // a: unset, the platform's compiled slot applies (v1.7 config v1: Q20's 150 bps loss bound)
+    assert_eq!(env.worker.view(&a.account, "get_oneclick_config").await?.json::<Option<Value>>()?, None);
+    let e: Value = env.worker.view(&a.account, "get_effective_oneclick_config").await?.json()?;
+    assert_eq!(
+        e,
+        json!({"owner_set": false, "config": {"keys": [MANAGER], "max_slippage_bps": 100, "intents": "intents.near", "max_loss_bps": 150}})
+    );
+
+    // R4 green: the same unwrap below RESERVE now runs and brings the NEAR back
+    let n0 = env.near_balance(&a.account).await?;
+    ok(unwrap(&env, &a, "u1").await?)?;
+    assert!(env.near_balance(&a.account).await? > n0 + NEAR * 9 / 10, "unwrapped");
+    // a real 1Click signature passes step 3 with the default key; the recorded quote refunds to
+    // alice.near via INTENTS, so step 4 refuses it
+    fails_with(&ca.withdraw(0, NEAR, &lq, &lsig).await?, "E_QUOTE_MISMATCH");
+    let now = env.now_ns().await?;
+    let good_a = quote(&a.account, NEAR, &addr(21), now + HOUR_NS);
+    fails_with(&ca.signed_withdraw(NEAR, &good_a).await?, "E_QUOTE_SIG");
+
+    // b: the owner override wins (test key yes, real 1Click key no)
+    let e: Value = env.worker.view(&b.account, "get_effective_oneclick_config").await?.json()?;
+    assert_eq!(e["owner_set"], true);
+    assert_eq!(e["config"]["keys"], json!([pk_str(&test_key())]));
+    fails_with(&cb.withdraw(0, NEAR, &lq, &lsig).await?, "E_QUOTE_SIG");
+    let good_b = quote(&b.account, NEAR, &addr(22), now + HOUR_NS);
+    ok(cb.signed_withdraw(NEAR, &good_b).await?)?;
+    assert_eq!(cb.credited(&addr(22)).await?, NEAR, "funded at intents.near");
+    Ok(())
+}
+
+/// Card queue-contract, the gas-fit pass (the 30% rule at the ceiling): `on_intents_sent` (lib.rs `send_intents`,
+/// budget GAS_CALLBACK) at 1,024 stored orders (copies of a worst-case-size order, 256 B trigger (the default max_trigger_meta)) and 256 seen ids
+/// of 64 B: the device's funding (the window kept), the device's refund (the window written back) and the owner's
+/// funding. A `GASFIT` row each (tests/src/lib.rs `ceiling::row`); each is held to the gas it was given.
+#[tokio::test]
+async fn gas_fit_intents_sent_at_the_ceiling() -> anyhow::Result<()> {
+    let env = Env::new().await?;
+    let intents = install_intents(&env).await?;
+    let u = env.user("ixc", 60 * NEAR, (5 * NEAR, 5 * NEAR)).await?;
+    let c = Ctx { env: &env, u: &u, intents: intents.clone(), n: Default::default() };
+    let ta = u.account.clone();
+    let cfg = |i: &str| json!({"keys": [pk_str(&test_key())], "max_slippage_bps": 300, "intents": i});
+    ok(c.owner("owner_set_oneclick_config", cfg(intents.as_str())).await?)?;
+    let add =
+        json!({"label": "sol", "asset": SOL, "recipient": SOL_RCPT, "recipient_type": "DESTINATION_CHAIN"});
+    ok(c.owner("owner_add_withdraw_destination", add).await?)?;
+    wrap(&env, &u, 4 * NEAR).await?;
+    let far = env.now_ns().await? + 30 * HOUR_NS;
+    let r = okr(u
+        .device
+        .call(&ta, "place_order")
+        .args_json(
+            json!({"token_in": env.wrap.id(), "token_out": env.meme.id(), "amount_in": NEAR.to_string(),
+            "min_out": "1", "trigger_meta": "x".repeat(256), "expires_at_ns": far.to_string(),
+            "dexes": [env.rhea.id()]}),
+        )
+        .gas(Gas::from_tgas(30))
+        .transact()
+        .await?)?;
+    let tpl: u64 = r.json::<String>()?.parse()?;
+    let at_ceiling = || async {
+        ceiling::orders_full(&env.worker, &ta, tpl, far).await?;
+        ceiling::seen_full(&env.worker, &ta).await
+    };
+    let state = "1,024 orders + 256 seen";
+    let budget = ceiling::gas_callback() as f64;
+    let row = |what: &str, r: &ExecutionFinalResult, signer: AccountId| {
+        let (w, ta, what) = (env.worker.clone(), ta.clone(), what.to_string());
+        let r = r.clone();
+        async move {
+            let calls = ceiling::calls_on(&w, &r, &signer, &ta).await?;
+            let s =
+                calls.iter().find(|c| c.method == "on_intents_sent").unwrap_or_else(|| panic!("{calls:?}"));
+            let m = s.at_2mb(0);
+            assert!(m.1 <= s.prepaid, "{what}: {:.2} used at 2 MB, given {:.2}", m.1, s.prepaid);
+            anyhow::Ok(ceiling::row(
+                &format!("on_intents_sent ({what}), given {:.2}", s.prepaid),
+                state,
+                m,
+                budget,
+            ))
+        }
+    };
+    at_ceiling().await?;
+    let r = c.signed_withdraw(NEAR, &quote(&ta, NEAR, &addr(1), env.now_ns().await? + HOUR_NS)).await?;
+    ok(r.clone())?;
+    assert_eq!(events(&r, "intents_withdraw")[0]["used"], NEAR.to_string());
+    row("device withdraw_cross_chain, funded", &r, ta.clone()).await?;
+    at_ceiling().await?;
+    ok(c.owner("owner_set_oneclick_config", cfg("nobody.test.near")).await?)?;
+    let r = c.signed_withdraw(NEAR, &quote(&ta, NEAR, &addr(2), env.now_ns().await? + HOUR_NS)).await?;
+    assert_eq!(events(&r, "intents_withdraw")[0]["used"], "0", "{:?}", r.logs());
+    row("device withdraw_cross_chain, refused, the window written back", &r, ta.clone()).await?;
+    at_ceiling().await?;
+    // the owner path funds the configured verifier too: the real one back
+    ok(c.owner("owner_set_oneclick_config", cfg(intents.as_str())).await?)?;
+    let r = c
+        .owner(
+            "owner_withdraw_via_intents",
+            json!({"token": env.wrap.id(), "amount": "1000", "deposit_address": addr(3)}),
+        )
+        .await?;
+    ok(r.clone())?;
+    row("owner_withdraw_via_intents", &r, u.owner.id().clone()).await?;
     Ok(())
 }

@@ -214,7 +214,13 @@ async fn audit_revshare_low_gas_sell_conserves_input() -> Result<()> {
         let r = e.exec(&t, op, &format!("rs{g}"), NEAR).await?;
         e.worker.fast_forward(5).await?;
         let (w1, t1) = (e.ft(&w, &t.id).await?, e.ft(&tid, &t.id).await?);
-        let l = t1 < t0 && w1 <= w0;
+        // C70-35 (W39): a part that sold arrives as native NEAR, its unwrap logged (`refund_unwrapped`, ok), the
+        // wNEAR held before flat
+        let unwrapped = r
+            .logs()
+            .iter()
+            .any(|l| l.contains("\"event\":\"refund_unwrapped\"") && l.contains("\"ok\":true"));
+        let l = t1 < t0 && w1 <= w0 && !unwrapped;
         println!(
             "REVSHARE SELL gas {g}: token -{} wNEAR +{} used {:?} fails {} LOST={l}",
             t0.saturating_sub(t1),

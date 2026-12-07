@@ -20,11 +20,13 @@ async fn create(
     let device_sk = SecretKey::from_random(KeyType::ED25519);
     let mut a = args;
     a["device_public_key"] = json!(device_sk.public_key());
+    // the terminal's gas, with or without an automation key (CREATE_GAS = onboarding.ts CREATE_ACCOUNT_TGAS):
+    // 1.7.0's platform-kind init alone is 115.4 TGas, so 100 runs out of prepaid gas
     let r = owner
         .call(env.factory.id(), "create_account")
         .args_json(a)
         .deposit(NearToken::from_yoctonear(fund))
-        .gas(Gas::from_tgas(100))
+        .gas(CREATE_GAS)
         .transact()
         .await?;
     println!(
@@ -74,7 +76,7 @@ async fn v147_relayer_fires_limit_buy() -> anyhow::Result<()> {
     let id = place_buy(&env, &u.device, &u.account, amount).await?;
     let r = relayer
         .call(&u.account, "execute_order")
-        .args_json(json!({"order_id": id, "ops": env.buy_ops(amount, 1, true)}))
+        .args_json(json!({"order_id": id, "ops": env.buy_ops(amount, 1, true), "revision": "0"}))
         .gas(Gas::from_tgas(250))
         .transact()
         .await?;
@@ -141,7 +143,7 @@ async fn v147_create_account_with_automation_key() -> anyhow::Result<()> {
     let relayer = Account::from_secret_key(acc.clone(), ak, &env.worker);
     ok(relayer
         .call(&acc, "execute_order")
-        .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 10, 1, true)}))
+        .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 10, 1, true), "revision": "0"}))
         .gas(Gas::from_tgas(250))
         .transact()
         .await?)?;

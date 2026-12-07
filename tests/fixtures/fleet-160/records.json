@@ -1,0 +1,369 @@
+{
+ "source": "mainnet, read-only: view_state and view_access_key_list of every id in trade.unrlzd.near created set (factory state prefix c), free RPCs (FastNEAR free, dRPC)",
+ "block": 223392330,
+ "accounts": 206,
+ "note": "one entry per distinct raw automation record set (ak, ar, ai, ra, rw, rl, ag, au; base64 values as stored); key = the plain automation key on chain with the lowest allowance among the entry accounts",
+ "tuples": [
+  {
+   "accounts": 16,
+   "ak": "IQAAAABh0tDTS7CnwVTPZJuVwSZvCPaqLKFuxUKU/v220vaWag==",
+   "ar": "AQAAACEAAAAAYdLQ00uwp8FUz2SblcEmbwj2qiyhbsVClP79ttL2lmo=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:7arzc3wM6BFLtF8XwEPFu9LYDtbbS5z21TEBEzj2R46D",
+    "allowance": "1000000000000000000000000",
+    "nonce": 222324410000000,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 12,
+   "ak": "IQAAAAANRkleCviAWi3pxOq54acBVad/LAI/QYqtx1BhwhBDqg==",
+   "ar": "AQAAACEAAAAADUZJXgr4gFot6cTqueGnAVWnfywCP0GKrcdQYcIQQ6o=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:tpTnnzFAr7CzfDUbbPr479E8oScmLPsu7XSrBSvMeG1",
+    "allowance": "1000000000000000000000000",
+    "nonce": 222177416000000,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 13,
+   "ak": "IQAAAACoQcVl2e80EZhHigYijPufkuQYZp+PNzciUU9o4TE3Rw==",
+   "ar": "AQAAACEAAAAAqEHFZdnvNBGYR4oGIoz7n5LkGGafjzc3IlFPaOExN0c=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:CKofNJc8mK4GHsE6EC6obXSrFb6NKXiZmkesUgxd9i2i",
+    "allowance": "1000000000000000000000000",
+    "nonce": 220131867000000,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 15,
+   "ak": "IQAAAAC1sJh0/DhbnkWr5P0QQxKu9zu02bjVvgOviIZx5yHKqQ==",
+   "ar": "AQAAACEAAAAAtbCYdPw4W55Fq+T9EEMSrvc7tNm41b4Dr4iGcechyqk=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:DEEyZr4zGaF9qa6h1YzZSkzByRBSch3iQ6tWd9sCsQMe",
+    "allowance": "993622866983971000000000",
+    "nonce": 218272190000004,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "993622866983971000000000",
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 17,
+   "ak": "IQAAAADtU8cUnPIQTC5Sgp7JVCYyKoMXnnoWulOnSN4JN8jKeA==",
+   "ar": "AQAAACEAAAAA7VPHFJzyEEwuUoKeyVQmMiqDF556FrpTp0jeCTfIyng=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:GyRidXdiZ5ozBLYdojKPHJdNo2kwiBMKRC2v4ow6rNkF",
+    "allowance": "995104290057880900000000",
+    "nonce": 220497039000002,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "995104290057880900000000",
+    "998954902773030400000000",
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 20,
+   "ak": "IQAAAAAJopkxu7MKhqF9bokgSW3W+YjD4q6sQaZt/WVNtHzKFw==",
+   "ar": "AQAAACEAAAAACaKZMbuzCoahfW6JIElt1vmIw+KurEGmbf1lTbR8yhc=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:ecUPHfCs4p68mXxaW3YdvaJaynZyUfwwW6Qf6aFEeK8",
+    "allowance": "1000000000000000000000000",
+    "nonce": 218785594000000,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 12,
+   "ak": "IQAAAAAM7rdGkT2b/p39u+v3wYdj4TZ6jpS9rfnr2syMZERpIQ==",
+   "ar": "AQAAACEAAAAADO63RpE9m/6d/bvr98GHY+E2eo6Uva3569rMjGREaSE=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:sV1ouXH8JfHSDXUtzpKb9JKJ9vTF75ZDmZ3ujE7dzx8",
+    "allowance": "1000000000000000000000000",
+    "nonce": 222748711000000,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 8,
+   "ak": "IQAAAABhp4QqXYbLyyO/n3SnfQ/amIJ8cM7xWZLpApSZUK4AUA==",
+   "ar": "AQAAACEAAAAAYaeEKl2Gy8sjv590p30P2piCfHDO8VmS6QKUmVCuAFA=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:7aChYBAnTFY352CEzfKUzje2DTV1qqhDN1GC5dzyw6mM",
+    "allowance": "996720203527096900000000",
+    "nonce": 220442559000001,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "996720203527096900000000",
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 16,
+   "ak": "IQAAAAAepejtEKsheqQOeAHrFMgDBYWk8QlWiQ4dLfsdIxw2QQ==",
+   "ar": "AQAAACEAAAAAHqXo7RCrIXqkDngB6xTIAwWFpPEJVokOHS37HSMcNkE=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:34dxpic6Fu7CXeRbfXd9dtUvMicR334fim4cynvKadoW",
+    "allowance": "984584352986211800000000",
+    "nonce": 220854791000005,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "984584352986211800000000",
+    "993609506754319000000000",
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 14,
+   "ak": "IQAAAACu54R6+ew1eAu4XcweOzQ6SeP0bKq8GpN51E1k89gl2g==",
+   "ar": "AQAAACEAAAAArueEevnsNXgLuF3MHjs0Oknj9GyqvBqTedRNZPPYJdo=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:CmkhHqyLuKAJ1EdyXeHG5W8b3iULgdjQeFUkDhNRLiiu",
+    "allowance": "1000000000000000000000000",
+    "nonce": 222185728000000,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 9,
+   "ak": "IQAAAADniotrX59HnjA1W930PIWhwSrQJ0juu0GRuPlqP+Wtpg==",
+   "ar": "AQAAACEAAAAA54qLa1+fR54wNVvd9DyFocEq0CdI7rtBkbj5aj/lraY=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:Gaqi3pjehWb8LryJKQiV6yPEiv4SA3jxrr1FgpajNSds",
+    "allowance": "1000000000000000000000000",
+    "nonce": 218337293000000,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 12,
+   "ak": "IQAAAAAZZsqr+v8jiB6KKxEDZdfePSCgQN/PypQeUWEs8WVavw==",
+   "ar": "AQAAACEAAAAAGWbKq/r/I4geiisRA2XX3j0goEDfz8qUHlFhLPFlWr8=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:2iA6uuKhTXmrBMtjKA4Rfv113iMcpoabz5NstzTjPdGz",
+    "allowance": "994000449263690400000000",
+    "nonce": 220667171000002,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "994000449263690400000000",
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 10,
+   "ak": "IQAAAAD8MLEgoXiVhHVtZe1to9KB7V+0pnk0SkuKVbOcdho0qA==",
+   "ar": "AQAAACEAAAAA/DCxIKF4lYR1bWXtbaPSge1ftKZ5NEpLilWznHYaNKg=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:HySoayVECozT7vdHTXqC2AyicCoBaU3kwwoDBfZaJXKd",
+    "allowance": "1000000000000000000000000",
+    "nonce": 222296642000000,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 7,
+   "ak": "IQAAAAAcSE9e/98QtBt6TqE36FWMeDKIarawLqGYgQXDl/yzvg==",
+   "ar": "AQAAACEAAAAAHEhPXv/fELQbek6hN+hVjHgyiGq2sC6hmIEFw5f8s74=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:2uQNHGoZ3RsLgknSB8q1PqjUHoqfQSrdWU9K8Jh2ndkR",
+    "allowance": "1000000000000000000000000",
+    "nonce": 221099393000000,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 16,
+   "ak": "IQAAAAAEo7i1PSSQlb+CgRfESXm81w8Ilx2W1xr3oYsfz8xcAg==",
+   "ar": "AQAAACEAAAAABKO4tT0kkJW/goEXxEl5vNcPCJcdltca96GLH8/MXAI=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:K7RmC2ntpnjkmz1g397T6Es7WSoi3J3qbkR8t4hGP5B",
+    "allowance": "996856439167562600000000",
+    "nonce": 218054915000001,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "996856439167562600000000",
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 1,
+   "ak": null,
+   "ar": "AAAAAA==",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": null,
+   "allowances": []
+  },
+  {
+   "accounts": 7,
+   "ak": "IQAAAAA4w6AYx6t3Y4CUGWCrPQZXIKFmVr+/k7zA5oSHWZPT0Q==",
+   "ar": "AQAAACEAAAAAOMOgGMerd2OAlBlgqz0GVyChZla/v5O8wOaEh1mT09E=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": null,
+   "key": {
+    "public_key": "ed25519:4paquMptBGh2yWrApP2T799hy1LU4i95PVtFhjXwBdMA",
+    "allowance": "1000000000000000000000000",
+    "nonce": 219933337000000,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "1000000000000000000000000"
+   ]
+  },
+  {
+   "accounts": 1,
+   "ak": "IQAAAAAJopkxu7MKhqF9bokgSW3W+YjD4q6sQaZt/WVNtHzKFw==",
+   "ar": "AQAAACEAAAAACaKZMbuzCoahfW6JIElt1vmIw+KurEGmbf1lTbR8yhc=",
+   "ai": null,
+   "ra": null,
+   "rw": null,
+   "rl": null,
+   "ag": null,
+   "au": "AQAAAAAA",
+   "key": {
+    "public_key": "ed25519:ecUPHfCs4p68mXxaW3YdvaJaynZyUfwwW6Qf6aFEeK8",
+    "allowance": "1000000000000000000000000",
+    "nonce": 222156307000000,
+    "receiver_is_self": true
+   },
+   "allowances": [
+    "1000000000000000000000000"
+   ]
+  }
+ ]
+}

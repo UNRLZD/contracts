@@ -71,7 +71,7 @@ async fn buy_orders(env: &Env, u: &User, n: usize) -> anyhow::Result<Vec<String>
 async fn fire_buy(env: &Env, by: &Account, u: &User, id: &str) -> anyhow::Result<ExecutionFinalResult> {
     Ok(by
         .call(&u.account, "execute_order")
-        .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 100, 1, false)}))
+        .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 100, 1, true), "revision": "0"}))
         .gas(Gas::from_tgas(250))
         .transact()
         .await?)
@@ -105,14 +105,17 @@ async fn assert_installed_keys_are_relayers(
         let r = fire_buy(env, &by, u, order).await?;
         println!("  {name}: installed, in role set: {member}, BUY fire succeeded: {}", r.is_success());
         assert!(member, "{name} is installed but outside the relayer role set");
-        fails_with(&r, "E_RELAYER_WEEKLY");
+        // a relayer's refusal (v1.7, WP10: a retired or revoked key's is E_AUTOMATION_RETIRED), never a device fill
+        let e = format!("{:?}", r.clone().into_result().err());
+        assert!(e.contains("E_RELAYER_WEEKLY") || e.contains("E_AUTOMATION_RETIRED"), "{name}: {e}");
     }
     Ok(())
 }
 
 // ---------------- ROLESET-001 (High): the one-tx variants ----------------
 
-/// `[owner_revoke_automation, owner_set_automation_key(K)]` in ONE owner transaction.
+/// `[owner_revoke_automation, owner_set_automation_key(K)]` in ONE owner transaction. v1.7 (WP10): re-installing a
+/// key of the role set is `E_KEY_IN_ROLE` (the batch reverts whole).
 #[tokio::test]
 async fn v143_roleset_one_tx_revoke_and_reset() -> anyhow::Result<()> {
     let env = Env::new().await?;
@@ -125,6 +128,7 @@ async fn v143_roleset_one_tx_revoke_and_reset() -> anyhow::Result<()> {
         .batch(&u.account)
         .call(
             Function::new("owner_revoke_automation")
+                .args_json(json!({}))
                 .deposit(NearToken::from_yoctonear(1))
                 .gas(Gas::from_tgas(40)),
         )
@@ -145,7 +149,7 @@ async fn v143_roleset_one_tx_revoke_and_reset() -> anyhow::Result<()> {
         view(&env, &u, "get_relayer_keys").await?
     );
     if r.is_failure() {
-        fails_with(&r, "E_AUTOMATION_BUSY");
+        fails_with(&r, "E_KEY_IN_ROLE");
     }
     assert_installed_keys_are_relayers(&env, &u, &[("K", &sk)], &order).await
 }
@@ -226,7 +230,7 @@ async fn v143_promiseorder_migrated_owner_remove_key() -> anyhow::Result<()> {
     for id in &ids {
         let tx = auto
             .call(&u.account, "execute_order")
-            .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 100, 1, false)}))
+            .args_json(json!({"order_id": id, "ops": env.buy_ops(NEAR / 100, 1, true), "revision": "0"}))
             .gas(Gas::from_tgas(250))
             .transact_async()
             .await;
@@ -241,7 +245,10 @@ async fn v143_promiseorder_migrated_owner_remove_key() -> anyhow::Result<()> {
         if let Ok(r) = wait(s).await {
             if r.is_success() {
                 fired.push(id);
-            } else if format!("{:?}", r.into_result().err()).contains("E_RELAYER_WEEKLY") {
+            } else if ["E_RELAYER_WEEKLY", "E_AUTOMATION_RETIRED"]
+                .iter()
+                .any(|c| format!("{:?}", r.clone().into_result().err()).contains(c))
+            {
                 refused += 1;
             }
         }
@@ -302,7 +309,7 @@ async fn v143_capacct_hostile_token_gains_at_most_daily_cap() -> anyhow::Result<
 
 fn plach_buy(env: &Env, amt: u128) -> Value {
     let m = json!({"operations": [
-        {"SwapSimple": {"dex_id": "slimedragon.near/xyk", "message": "AA==", "asset_in": "near", "asset_out": format!("nep141:{}", env.meme.id()), "amount": {"Amount": {"ExactIn": amt.to_string()}}, "constraint": "5"}},
+        {"SwapSimple": {"dex_id": "slimedragon.near/xyk", "message": "AQAAAA==", "asset_in": "near", "asset_out": format!("nep141:{}", env.meme.id()), "amount": {"Amount": {"ExactIn": amt.to_string()}}, "constraint": "5"}},
         {"Withdraw": {"asset_id": format!("nep141:{}", env.meme.id()), "amount": {"Full": {"at_least": "5"}}, "to": null, "rescue_address": null}}],
         "referrer": env.fees.id()}).to_string();
     json!([{"PlachDepositNear": {"dex": env.plach.id(), "amount": amt.to_string(), "msg": m, "gas": (100 * TGAS).to_string()}}])
@@ -327,7 +334,7 @@ async fn v143_order_hostile_plach_zero_is_not_a_refund() -> anyhow::Result<()> {
     let r = okr(u
         .device
         .call(&u.account, "execute_order")
-        .args_json(json!({"order_id": id, "ops": plach_buy(&env, amt)}))
+        .args_json(json!({"order_id": id, "ops": plach_buy(&env, amt), "revision": "0"}))
         .gas(Gas::from_tgas(250))
         .transact()
         .await?)?;
@@ -374,9 +381,9 @@ async fn v143_sc2_device_calls_charge_gas() -> anyhow::Result<()> {
 
 // ---------------- SC-3 (Low): init registration outcome is visible ----------------
 
-/// Happy path (real DCL wasm): both registrations reported ok. Failure path: a factory whose
-/// DCL-kind entry has no code, so init's DCL registration fails: reported, not silent, and the
-/// account is still created. Also proves create_account still fits in 100 TGas.
+/// Happy path: the wNEAR registration reported ok (1.7.0, DCL240-1: nothing on DCL). Failure path:
+/// a factory whose wrap is an account without code, so init's registration fails: reported, not
+/// silent, and the account is still created. Also proves create_account still fits in 100 TGas.
 #[tokio::test]
 async fn v143_sc3_init_registration_reported() -> anyhow::Result<()> {
     let env = Env::new().await?;
@@ -384,16 +391,16 @@ async fn v143_sc3_init_registration_reported() -> anyhow::Result<()> {
     env.worker.fast_forward(3).await?;
     let v = view(&env, &u, "get_init_registration").await?;
     println!("SC-3 real DCL: get_init_registration = {v}");
-    assert_eq!(v, json!([{"target": env.wrap.id(), "ok": true}, {"target": env.dcl.id(), "ok": true}]));
-    // a factory whose DCL-kind DEX is an account without code
-    let nodcl = sub(&env.root, "nodcl", NEAR).await?;
+    assert_eq!(v, json!([{"target": env.wrap.id(), "ok": true}]));
+    // a factory whose wrap is an account without code
+    let nodcl = sub(&env.root, "nowrap", NEAR).await?;
     let f2 = sub(&env.root, "tt2", 50 * NEAR).await?.deploy(&out("factory")).await?.into_result()?;
     ok(f2
         .call("new")
         .args_json(json!({"admin": env.admin.id(), "code_hash": env.code_hash,
             "fee_config": {"fee_bps": FEE_BPS, "fee_recipient": env.fees.id()},
-            "dex_allowlist": [{"id": env.rhea.id(), "kind": "RheaClassic"}, {"id": nodcl.id(), "kind": "RheaDcl"}],
-            "wrap": env.wrap.id()}))
+            "dex_allowlist": [{"id": env.rhea.id(), "kind": "RheaClassic"}, {"id": env.dcl.id(), "kind": "RheaDcl"}],
+            "wrap": nodcl.id()}))
         .transact()
         .await?)?;
     let owner = sub(&env.root, "sc3b", 10 * NEAR).await?;
@@ -416,13 +423,16 @@ async fn v143_sc3_init_registration_reported() -> anyhow::Result<()> {
     let acc: near_workspaces::AccountId =
         f2.view("account_for").args_json(json!({"owner": owner.id()})).await?.json()?;
     let v: Value = env.worker.view(&acc, "get_init_registration").await?.json()?;
-    println!("SC-3 DCL without code: get_init_registration = {v}");
-    assert_eq!(v, json!([{"target": env.wrap.id(), "ok": true}, {"target": nodcl.id(), "ok": false}]));
+    println!("SC-3 wrap without code: get_init_registration = {v}");
+    assert_eq!(v, json!([{"target": nodcl.id(), "ok": false}]));
     Ok(())
 }
 
-// ---------------- OWNERBOUND-001: cap raises are delayed 1 h ----------------
+// ---------------- OWNERBOUND-001 / T4: cap changes apply at once (v1.7, WP4) ----------------
 
+/// v1.7 (WP4, T4; the time-rule decisions of 2026-10-08): an owner cap raise applies at once and the
+/// next trade uses it; a device lower applies at once; nothing is ever pending. 1.4.3-1.6.0 held a
+/// raise 1 h (`caps_raise_pending`): RED on the parent and on 1.6.0 (the 2 NEAR buy is refused).
 #[tokio::test]
 async fn v143_ownerbound_cap_raise_delayed() -> anyhow::Result<()> {
     let env = Env::new().await?;
@@ -436,44 +446,24 @@ async fn v143_ownerbound_cap_raise_delayed() -> anyhow::Result<()> {
             .transact()
     };
     let r = okr(set_caps((30 * NEAR, 60 * NEAR)).await?)?;
-    assert!(r.logs().iter().any(|l| l.contains("caps_raise_pending")));
-    let pending = view(&env, &u, "get_pending_caps").await?;
-    println!("OWNERBOUND pending = {pending}");
-    assert_eq!(pending["caps"], caps_json((30 * NEAR, 60 * NEAR)));
-    assert_eq!(env.config(&u.account).await?["caps"], caps_json((NEAR, 2 * NEAR)));
-    // a 2 NEAR buy inside the hour is refused by the old max trade
-    fails_with(
-        &env.exec(&u.device, &u.account, env.buy_ops(2 * NEAR, 1, true), "ob1", 3 * NEAR).await?,
-        "E_CAP_TRADE",
-    );
-    // lower_caps cancels the raise
-    let r = okr(u
-        .device
+    assert!(!r.logs().iter().any(|l| l.contains("caps_raise_pending")), "{:?}", r.logs());
+    assert!(r.logs().iter().any(|l| l.contains("\"event\":\"caps_set\"")), "{:?}", r.logs());
+    assert!(view(&env, &u, "get_pending_caps").await?.is_null());
+    assert_eq!(env.config(&u.account).await?["caps"], caps_json((30 * NEAR, 60 * NEAR)));
+    // a 2 NEAR buy right after: the raised max trade is in force
+    ok(env.exec(&u.device, &u.account, env.buy_ops(2 * NEAR, 1, true), "ob1", 3 * NEAR).await?)?;
+    // the device lowers at once
+    ok(u.device
         .call(&u.account, "lower_caps")
         .args_json(json!({"caps": caps_json((NEAR, 2 * NEAR))}))
         .gas(Gas::from_tgas(20))
         .transact()
         .await?)?;
-    assert!(r.logs().iter().any(|l| l.contains("caps_raise_cancelled")));
-    assert!(view(&env, &u, "get_pending_caps").await?.is_null());
-    // raise again and let the hour pass (fast-forward by measured block time)
-    ok(set_caps((30 * NEAR, 60 * NEAR)).await?)?;
-    let at: u64 = view(&env, &u, "get_pending_caps").await?["active_at_ns"].as_str().unwrap().parse()?;
-    let t0 = env.now_ns().await?;
-    env.worker.fast_forward(100).await?;
-    let per_block = (env.now_ns().await? - t0) / 100;
-    let blocks = (at.saturating_sub(env.now_ns().await?) / per_block.max(1)) + 5;
-    env.worker.fast_forward(blocks).await?;
-    // block time varies: step on until the hour has passed
-    for _ in 0..20 {
-        if env.now_ns().await? >= at {
-            break;
-        }
-        env.worker.fast_forward(200).await?;
-    }
-    assert!(env.now_ns().await? >= at);
-    assert_eq!(env.config(&u.account).await?["caps"], caps_json((30 * NEAR, 60 * NEAR)));
-    ok(env.exec(&u.device, &u.account, env.buy_ops(2 * NEAR, 1, true), "ob2", 3 * NEAR).await?)?;
+    assert_eq!(env.config(&u.account).await?["caps"], caps_json((NEAR, 2 * NEAR)));
+    fails_with(
+        &env.exec(&u.device, &u.account, env.buy_ops(2 * NEAR, 1, true), "ob2", 3 * NEAR).await?,
+        "E_CAP_TRADE",
+    );
     Ok(())
 }
 

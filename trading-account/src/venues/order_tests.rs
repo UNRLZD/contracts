@@ -105,11 +105,47 @@ fn place_order_refuses_meme_cooking() {
     place(&mut c, "wrap.near", "1.meme-cooking.near", &["meme-cooking.near"]);
 }
 
+/// C70-28 (NL-10): MAX_ORDER_DEXES is 8 (1.6.0: 3): a placement and an `UpdateOrder` take 8 distinct venues,
+/// 9 are refused `E_BAD_ORDER`.
+#[test]
+fn nl10_eight_venues_place_and_update() {
+    let mut c = account();
+    let v: Vec<String> = (1..=9).map(|i| format!("t{i}.umbrafun.near")).collect();
+    let v: Vec<&str> = v.iter().map(|s| s.as_str()).collect();
+    let id = place(&mut c, "wrap.near", "t1.umbrafun.near", &v[..8]);
+    assert_eq!(c.get_order(U64(id)).unwrap().dexes.len(), 8);
+    let nine = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        place(&mut c, "wrap.near", "t1.umbrafun.near", &v);
+    }));
+    assert!(format!("{:?}", nine.unwrap_err().downcast_ref::<String>()).contains("E_BAD_ORDER"));
+    let edit = |l: &[&str]| {
+        vec![Op::UpdateOrder(crate::update::OrderUpdate {
+            order_id: U64(id),
+            amount_in: U128(NEAR),
+            min_out: None,
+            trigger_meta: None,
+            expires_at_ns: None,
+            max_out: None,
+            min_mid: None,
+            max_mid: None,
+            dexes: Some(l.iter().rev().map(|s| s.to_string()).collect()),
+            route_mids: None,
+            route_edges: None,
+        })]
+    };
+    c.execute(edit(&v[1..]), "u8".into(), U64(T0 + 60_000_000_000), U128(0));
+    assert_eq!(c.get_order(U64(id)).unwrap().dexes, v[1..].iter().rev().map(|s| a(s)).collect::<Vec<_>>());
+    let nine = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        c.execute(edit(&v), "u9".into(), U64(T0 + 60_000_000_000), U128(0));
+    }));
+    assert!(format!("{:?}", nine.unwrap_err().downcast_ref::<String>()).contains("E_BAD_ORDER"));
+}
+
 #[test]
 fn token_curve_order_fires_exactly_as_stored() {
     let mut c = account();
     let id = place(&mut c, "wrap.near", "t.umbrafun.near", &["t.umbrafun.near"]);
-    c.execute_order(U64(id), vec![umbra_buy(NEAR, 5)]);
+    c.execute_order(U64(id), vec![umbra_buy(NEAR, 5)], None, crate::tests::rev(U64(id)));
     let r = get_created_receipts();
     let buy = r.iter().find(|x| x.receiver_id == a("t.umbrafun.near")).expect("a receipt to the token");
     match &buy.actions[..] {
@@ -128,7 +164,7 @@ fn token_curve_order_fires_exactly_as_stored() {
 fn token_curve_order_min_out_below_stored() {
     let mut c = account();
     let id = place(&mut c, "wrap.near", "t.umbrafun.near", &["t.umbrafun.near"]);
-    c.execute_order(U64(id), vec![umbra_buy(NEAR, 4)]);
+    c.execute_order(U64(id), vec![umbra_buy(NEAR, 4)], None, crate::tests::rev(U64(id)));
 }
 
 #[test]
@@ -140,7 +176,7 @@ fn token_curve_order_other_token() {
     if let Op::CurveBuy(t) = &mut op {
         t.venue = a("u.umbrafun.near");
     }
-    c.execute_order(U64(id), vec![op]);
+    c.execute_order(U64(id), vec![op], None, crate::tests::rev(U64(id)));
 }
 
 fn stored_meme_order(c: &mut TradingAccount) -> u64 {
@@ -163,8 +199,9 @@ fn stored_meme_order(c: &mut TradingAccount) -> u64 {
     99
 }
 
+/// v1.7 (WP1, A-01): the raw form reaches no curve venue (E_RAW_TRANSFER, before the presale rule).
 #[test]
-#[should_panic(expected = "E_ORDER_OPS")]
+#[should_panic(expected = "E_RAW_TRANSFER")]
 fn meme_deposit_never_fires_raw() {
     let mut c = account();
     let id = stored_meme_order(&mut c);
@@ -177,6 +214,8 @@ fn meme_deposit_never_fires_raw() {
             msg: r#"{"Deposit":{"meme_id":1}}"#.to_string(),
             gas: U64(100 * super::TGAS),
         }],
+        None,
+        crate::tests::rev(U64(id)),
     );
 }
 
@@ -197,6 +236,8 @@ fn meme_deposit_never_fires_typed() {
             gas: U64(100 * super::TGAS),
             setup: false,
         })],
+        None,
+        crate::tests::rev(U64(id)),
     );
 }
 
@@ -214,6 +255,8 @@ fn claims_are_never_order_ops() {
             token: None,
             amount: Some(U128(NEAR)),
         })],
+        None,
+        crate::tests::rev(U64(id)),
     );
 }
 
@@ -309,7 +352,7 @@ fn audit_t0_fire_cannot_choose_the_fill_size_without_a_stored_one() {
     let mut c = t0_account();
     let id = t0_place(&mut c, None);
     // the firing key picks max_out = min_out: a 5-token fill of a 1 N order
-    c.execute_order(U64(id), vec![t0_buy(Some(5))]);
+    c.execute_order(U64(id), vec![t0_buy(Some(5))], None, crate::tests::rev(U64(id)));
 }
 
 #[test]
@@ -317,7 +360,7 @@ fn audit_t0_fire_cannot_choose_the_fill_size_without_a_stored_one() {
 fn audit_t0_fire_with_another_max_out_is_refused() {
     let mut c = t0_account();
     let id = t0_place(&mut c, Some(1_000));
-    c.execute_order(U64(id), vec![t0_buy(Some(5))]);
+    c.execute_order(U64(id), vec![t0_buy(Some(5))], None, crate::tests::rev(U64(id)));
 }
 
 #[test]
@@ -325,7 +368,7 @@ fn audit_t0_fire_with_the_stored_max_out() {
     let mut c = t0_account();
     let id = t0_place(&mut c, Some(1_000));
     assert_eq!(c.get_order_max_out(U64(id)), Some(U128(1_000)));
-    c.execute_order(U64(id), vec![t0_buy(Some(1_000))]);
+    c.execute_order(U64(id), vec![t0_buy(Some(1_000))], None, crate::tests::rev(U64(id)));
     let r = get_created_receipts();
     let buy = r.iter().find(|x| x.receiver_id == a("t.tkn0.near")).expect("the buy");
     match &buy.actions[..] {

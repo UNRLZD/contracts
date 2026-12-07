@@ -1,6 +1,6 @@
 [package]
 name = "trading-account"
-version = "1.6.0"
+version = "1.7.0"
 edition = "2021"
 # v1.4.3 (MSRV-001): the toolchain this is built and tested with (reproducible image: 1.97.1)
 rust-version = "1.96"
@@ -17,9 +17,14 @@ crate-type = ["cdylib", "rlib"]
 # Builds a variant whose get_config().version == "upgrade-test"; used only by the
 # sandbox upgrade-path test.
 upgrade-test = []
-# NEP-611 gas keys in owner_add_key. OFF in v1.1: DeleteKey burns a gas key's balance
-# and near-sdk 5.29 cannot WithdrawFromGasKey.
-gas-keys = []
+# Card queue-contract WP5b (end state 3): a variant whose `on_cont_pulled` and `on_chain_settled` always panic, so the
+# sandbox strands a continuation and a Chain order fire on purpose (out/trading_account_strand_test.wasm, build.sh;
+# contracts/tests/tests/v170_routes.rs, v170_chains.rs). Never deployed.
+strand-test = []
+# The reproducible (release) build only: compile-time freeze gates, e.g. the compiled relayer and
+# co-signer key sets filled by the freeze census (src/platform/model.rs). Dev, test and sandbox
+# builds leave it off.
+release = []
 
 [dependencies]
 near-sdk = { workspace = true }
@@ -31,6 +36,9 @@ near-sdk = { workspace = true, features = ["unit-testing"] }
 proptest = "1"
 ed25519-dalek = "2"
 owner-auth = { path = "../owner-auth", features = ["testkit"] }
+# v1.7 (WP6s): the protocol's own fee table for unit gas rows (near-sdk's mock uses RuntimeFeesConfig::test(), whose
+# data receipt fee is the pre-48 4.697 TGas (res/runtime_configs/48.yaml), 128x protocol 86's 0.0365); the version near-sdk 5.29.1 already pulls in
+near-parameters = "=0.38.1"
 
 [package.metadata.near.reproducible_build]
 # `cargo near build reproducible-wasm` (needs Docker + a committed git repo; set
@@ -38,4 +46,4 @@ owner-auth = { path = "../owner-auth", features = ["testkit"] }
 image = "sourcescan/cargo-near:0.22.0-rust-1.97.1"
 image_digest = "sha256:7467038bdddc86484b73b416eeadce926ff59013e128e53dec5a19e1cb4b2234"
 passed_env = []
-container_build_command = ["cargo", "near", "build", "non-reproducible-wasm", "--locked", "--no-abi"]
+container_build_command = ["cargo", "near", "build", "non-reproducible-wasm", "--locked", "--no-abi", "--features", "release"]

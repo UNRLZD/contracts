@@ -8,7 +8,7 @@ const GAS300: u128 = 300 * TGAS as u128 * GAS_PRICE_BOUND; // ctx_pk prepays 300
 
 fn relayer_buy(c: &mut TradingAccount, id: u64, amount: u128, min_out: u128) {
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
-    c.execute_order(U64(id), order_buy_ops(amount, min_out));
+    c.execute_order(U64(id), order_buy_ops(amount, min_out), None, crate::tests::rev(U64(id)));
 }
 
 fn week(c: &TradingAccount) -> u128 {
@@ -56,6 +56,14 @@ fn settle_scheduled(c: &mut TradingAccount, result: PromiseResult) {
         u("relayer_counted"),
         s("proof"),
         u("relayer_gas"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     );
 }
 
@@ -81,14 +89,24 @@ fn v147_relayer_buy_must_match_order() {
     let id = place_buy(&mut c, NEAR, 5);
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(id), order_buy_ops(NEAR / 2, 5)))),
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            U64(id),
+            order_buy_ops(NEAR / 2, 5),
+            None,
+            crate::tests::rev(U64(id))
+        ))),
         "E_ORDER_MISMATCH"
     );
     let mut c = with_automation();
     let id = place_buy(&mut c, NEAR, 5);
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(id), order_buy_ops(NEAR, 4)))),
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            U64(id),
+            order_buy_ops(NEAR, 4),
+            None,
+            crate::tests::rev(U64(id))
+        ))),
         "E_ORDER_MIN_OUT"
     );
     // once: a second fire while Pending is refused
@@ -97,7 +115,12 @@ fn v147_relayer_buy_must_match_order() {
     relayer_buy(&mut c, id, NEAR, 5);
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 3);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(id), order_buy_ops(NEAR, 5)))),
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            U64(id),
+            order_buy_ops(NEAR, 5),
+            None,
+            crate::tests::rev(U64(id))
+        ))),
         "E_ORDER_PENDING"
     );
 }
@@ -112,7 +135,12 @@ fn v147_relayer_buy_bounded_by_weekly_allowance() {
     let id = place_buy(&mut c, NEAR, 5); // 1 NEAR + fee + storage + gas > 1 NEAR allowance
     ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
     assert_eq!(
-        panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(id), order_buy_ops(NEAR, 5)))),
+        panics(std::panic::AssertUnwindSafe(|| c.execute_order(
+            U64(id),
+            order_buy_ops(NEAR, 5),
+            None,
+            crate::tests::rev(U64(id))
+        ))),
         "E_RELAYER_WEEKLY"
     );
     assert_eq!(week(&c), 0);
@@ -125,7 +153,7 @@ fn v147_relayer_buy_bounded_by_weekly_allowance() {
         let id = place_buy(&mut c, NEAR, 5);
         ctx_pk(me().as_str(), Some(auto_pk()), 0, T0 + 2);
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            c.execute_order(U64(id), order_buy_ops(NEAR, 5))
+            c.execute_order(U64(id), order_buy_ops(NEAR, 5), None, crate::tests::rev(U64(id)))
         }))
         .is_ok()
         {
@@ -156,9 +184,10 @@ fn v147_relayer_buy_refund_keeps_storage_and_gas() {
     assert_eq!(week(&c), STORAGE_OP + GAS300);
 }
 
-/// Wrap on neither side: still device-only for the relayer.
+/// Wrap on neither side: device-only for the relayer through 1.6.x; since 1.7.0 (C70-57) the relayer fires it as
+/// stored (tests/v170_fires.rs `c70_57_*`).
 #[test]
-fn v147_relayer_token_to_token_refused() {
+fn v147_relayer_token_to_token_fires_since_170() {
     let mut c = with_automation();
     ctx(me().as_str(), 0, 10 * NEAR, T0 + 1);
     let id = c
@@ -180,7 +209,9 @@ fn v147_relayer_token_to_token_refused() {
         msg: rhea_msg("meme.near", "usdc.near", 5),
         gas: U64(150 * TGAS),
     }];
-    assert_eq!(panics(std::panic::AssertUnwindSafe(|| c.execute_order(U64(id), ops))), "E_RELAYER_SELL_ONLY");
+    let ops = crate::tests::out_regs(&c, Some(id), ops);
+    c.execute_order(U64(id), ops, None, crate::tests::rev(U64(id)));
+    assert!(c.get_order(U64(id)).unwrap().pending);
 }
 
 // ---------------- unlimited caps (u128::MAX) ----------------
@@ -203,17 +234,17 @@ fn v147_unlimited_caps_math() {
     let mut d = Day { start_ns: D0, spent_yocto: max - 1 };
     assert_eq!(check_caps(&mut d, &caps(max, max), T0, 2, max), Err("E_CAP_DAILY"));
     assert_eq!(check_caps(&mut d, &caps(max, max), T0, 1, max), Ok(()));
-    // raise to unlimited waits 1 h; lowering from unlimited is immediate
+    // a raise to unlimited applies at once (v1.7, WP4, T4; 1.4.7-1.6.0 waited 1 h); lowering from
+    // unlimited too
     let mut c = new_account();
     ctx("owner.near", 1, 10 * NEAR, T0 + 1);
     c.owner_set_caps(caps(max, max));
-    assert_eq!(c.get_config().caps, caps(2 * NEAR, 5 * NEAR));
-    assert_eq!(c.get_pending_caps().unwrap().caps, caps(max, max));
-    ctx(me().as_str(), 0, 10 * NEAR, T0 + 1 + CAPS_RAISE_DELAY_NS);
     assert_eq!(c.get_config().caps, caps(max, max));
+    assert!(c.get_pending_caps().is_none());
+    ctx(me().as_str(), 0, 10 * NEAR, T0 + 2);
     exec(&mut c, buy(NEAR), "after", max);
     assert_eq!(c.caps, caps(max, max));
-    ctx(me().as_str(), 0, 10 * NEAR, T0 + 2 + CAPS_RAISE_DELAY_NS);
+    ctx(me().as_str(), 0, 10 * NEAR, T0 + 3);
     c.lower_caps(caps(NEAR, 2 * NEAR));
     assert_eq!(c.get_config().caps, caps(NEAR, 2 * NEAR));
 }

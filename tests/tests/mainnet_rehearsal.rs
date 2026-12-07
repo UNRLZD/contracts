@@ -484,7 +484,7 @@ async fn mainnet_v16_deploy_rehearsal() -> anyhow::Result<()> {
         .call(&F.parse()?, "create_account")
         .args_json(json!({"device_public_key": dsk.public_key(), "caps": caps_json((NEAR, 5 * NEAR))}))
         .deposit(NearToken::from_near(5))
-        .gas(Gas::from_tgas(100))
+        .gas(CREATE_GAS)
         .transact()
         .await?)?;
     let acc: AccountId =
@@ -912,7 +912,7 @@ async fn mainnet_v16_deploy_rehearsal() -> anyhow::Result<()> {
         .call(&F.parse()?, "create_account")
         .args_json(json!({"device_public_key": d2.public_key(), "caps": caps_json((NEAR, 5 * NEAR))}))
         .deposit(NearToken::from_near(1))
-        .gas(Gas::from_tgas(100))
+        .gas(CREATE_GAS)
         .transact()
         .await?)?;
     let bacc: AccountId =

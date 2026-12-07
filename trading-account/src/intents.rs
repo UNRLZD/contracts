@@ -6,8 +6,6 @@ use near_sdk::{env, near, AccountId};
 
 use crate::policy::{DAY_NS, NS_PER_SEC};
 
-/// Decision 3: a destination activates 1 h after the owner-signed add.
-pub const DEST_DELAY_NS: u64 = 3_600 * NS_PER_SEC;
 pub const MAX_DESTS: usize = 16;
 pub const MAX_LABEL_LEN: usize = 32;
 pub const MAX_DEST_FIELD_LEN: usize = 128;
@@ -70,6 +68,19 @@ pub struct Dest {
     /// `DESTINATION_CHAIN` | `INTENTS`
     pub recipient_type: String,
     pub active_at_ns: near_sdk::json_types::U64,
+}
+
+impl Dest {
+    /// Virtual destination for C-1 `intents_convert`: native/wNEAR delivery back to this account.
+    pub fn near(wrap: &str, self_id: &str) -> Self {
+        Self {
+            label: String::new(),
+            asset: format!("nep141:{wrap}"),
+            recipient: self_id.into(),
+            recipient_type: "DESTINATION_CHAIN".into(),
+            active_at_ns: near_sdk::json_types::U64(0),
+        }
+    }
 }
 
 #[near(serializers = [borsh])]
@@ -346,10 +357,31 @@ pub fn parse_sig(s: &str) -> Option<[u8; 64]> {
     b58_prefixed(s)
 }
 
+pub fn is_valid_quote_key(s: &str) -> bool {
+    parse_pk(s).is_some() || owner_auth::parse_ml_dsa_65_hash(s).is_some()
+}
+
 /// E_QUOTE_SIG unless one of `keys` signed `signed_quote`.
+/// Accepts `ed25519:<bs58(64)>` (for `ed25519:<bs58(32)>` keys) or
+/// `ml-dsa-65:<base64(pk_1952)>:<base64(sig_3309)>` (for `ml-dsa-65-hash:<bs58(32)>` keys).
 pub fn verify_quote_sig(signed_quote: &str, signature: &str, keys: &[String]) -> Result<(), &'static str> {
-    let sig = parse_sig(signature).ok_or("E_QUOTE_SIG")?;
     let msg = signed_message(signed_quote.as_bytes());
+    if let Some(rest) = signature.strip_prefix("ml-dsa-65:") {
+        let (pk_b64, sig_b64) = rest.split_once(':').ok_or("E_QUOTE_SIG")?;
+        if sig_b64.contains(':') {
+            return Err("E_QUOTE_SIG");
+        }
+        let pk = owner_auth::decode_ml_dsa_65_pk(pk_b64).ok_or("E_QUOTE_SIG")?;
+        let sig = owner_auth::decode_ml_dsa_65_sig(sig_b64).ok_or("E_QUOTE_SIG")?;
+        let h = owner_auth::ml_dsa_65_hash(&pk);
+        if keys.iter().filter_map(|k| owner_auth::parse_ml_dsa_65_hash(k)).any(|kh| kh == h)
+            && env::ml_dsa_verify(&sig, msg.as_bytes(), &pk)
+        {
+            return Ok(());
+        }
+        return Err("E_QUOTE_SIG");
+    }
+    let sig = parse_sig(signature).ok_or("E_QUOTE_SIG")?;
     if keys.iter().filter_map(|k| parse_pk(k)).any(|pk| env::ed25519_verify(&sig, msg.as_bytes(), &pk)) {
         Ok(())
     } else {
@@ -360,7 +392,7 @@ pub fn verify_quote_sig(signed_quote: &str, signature: &str, keys: &[String]) ->
 pub fn check_config(c: &OneClickConfig) -> Result<(), &'static str> {
     if c.keys.is_empty()
         || c.keys.len() > MAX_ONECLICK_KEYS
-        || c.keys.iter().any(|k| parse_pk(k).is_none())
+        || c.keys.iter().any(|k| !is_valid_quote_key(k))
         || c.max_slippage_bps > MAX_SLIPPAGE_BPS
         || !(MIN_MAX_LOSS_BPS..=MAX_MAX_LOSS_BPS).contains(&c.max_loss_bps)
     {
@@ -393,6 +425,8 @@ pub fn is_deposit_address(s: &str) -> bool {
 pub struct Expect<'a> {
     pub self_id: &'a str,
     pub token: &'a str,
+    pub origin: Option<&'a str>,
+    pub refund_type: &'a str,
     pub amount: u128,
     pub dest: &'a Dest,
     pub max_slippage_bps: u16,
@@ -409,6 +443,8 @@ pub struct Checked<'q> {
     /// v1.4.2: signed issue time; the replay marker lives until issued + MAX_QUOTE_AGE + margin.
     pub issued_ns: u64,
     pub usd_in_micros: u128,
+    /// v1.7 (UNR-E-14): signed `min_amount_out` (yoctoNEAR when destination is wNEAR).
+    pub min_amount_out: u128,
 }
 
 /// B2-H2: the signed form of an asset id (aliases resolved); anything else unchanged.
@@ -445,26 +481,35 @@ pub fn check_quote<'q>(q: &Quote<'q>, e: &Expect) -> Result<Checked<'q>, &'stati
     const M: &str = "E_QUOTE_MISMATCH";
     let amount = e.amount.to_string();
     let addr = q.deposit_address.unwrap_or("");
-    let token_asset = format!("nep141:{}", e.token);
+    let origin_owned;
+    let origin = match e.origin {
+        Some(o) => o,
+        None => {
+            origin_owned = format!("nep141:{}", e.token);
+            &origin_owned
+        }
+    };
+    let min_out = parse_uint(q.min_amount_out).filter(|m| *m > 0);
     let ok = !q.dry
         && q.swap_type == "EXACT_INPUT"
         && q.deposit_type == "INTENTS"
-        && canon_asset(q.origin_asset) == canon_asset(&token_asset)
+        && canon_asset(q.origin_asset) == canon_asset(origin)
         && q.amount == amount
         && q.amount_in == amount
         && canon_asset(q.destination_asset) == canon_asset(&e.dest.asset)
         && q.recipient == e.dest.recipient
         && q.recipient_type == e.dest.recipient_type
         && q.refund_to == e.self_id
-        && q.refund_type == "ORIGIN_CHAIN"
+        && q.refund_type == e.refund_type
         && q.slippage_tolerance <= e.max_slippage_bps
-        && parse_uint(q.min_amount_out).is_some_and(|m| m > 0)
+        && min_out.is_some()
         && q.custom_recipient_msg.is_none()
         && q.deposit_memo.is_none()
         && is_deposit_address(addr);
     if !ok {
         return Err(M);
     }
+    let min_amount_out = min_out.unwrap();
     let (usd_in, usd_out) = (parse_usd(q.amount_in_usd).ok_or(M)?, parse_usd(q.amount_out_usd).ok_or(M)?);
     let deadline = parse_iso_ns(q.deadline).ok_or(M)?;
     let issued = parse_iso_ns(q.timestamp).ok_or(M)?;
@@ -487,6 +532,7 @@ pub fn check_quote<'q>(q: &Quote<'q>, e: &Expect) -> Result<Checked<'q>, &'stati
         deadline_ns: deadline,
         issued_ns: issued,
         usd_in_micros: usd_in.div_ceil(1_000_000),
+        min_amount_out,
     })
 }
 
@@ -559,8 +605,39 @@ pub fn save_dests(d: &Dests) {
     write(K_DESTS, d)
 }
 
+/// The owner-set config (`owner_set_oneclick_config`), None when never set.
 pub fn oneclick() -> Option<OneClickConfig> {
     read(K_ONECLICK)
+}
+
+/// v1.6.1 (owner decision 2026-10-03): the compiled-in config used while the owner has set none.
+/// Same values the app uses: the 1Click manager key the signer (`ONECLICK_KEYS`) and the engine
+/// (`ONECLICK_MANAGER_KEY`) pin, the engine's withdraw quote slippage, intents.near and the default
+/// loss bound. Nothing outside this code can change it: a 1Click key rotation needs an owner
+/// override or a new contract version.
+pub const DEFAULT_ONECLICK_SLIPPAGE_BPS: u16 = 100;
+
+pub fn default_oneclick() -> OneClickConfig {
+    OneClickConfig {
+        keys: vec![ONECLICK_MANAGER_KEY.to_string()],
+        max_slippage_bps: DEFAULT_ONECLICK_SLIPPAGE_BPS,
+        intents: DEFAULT_INTENTS.parse().unwrap_or_else(|_| env::panic_str("E_STATE")),
+        max_loss_bps: DEFAULT_MAX_LOSS_BPS,
+    }
+}
+
+/// v1.6.1: the config every 1Click check uses: the owner's, else the compiled-in default.
+/// v1.7 (WP5 5d): else the platform's (`platform_oneclick`).
+pub fn effective_oneclick() -> OneClickConfig {
+    oneclick().unwrap_or_else(platform_oneclick)
+}
+
+/// v1.7 (WP5 5d; plan §3.3 step 3, §3.5 `oneclick`): with no owner config, `pc`'s fixed slot:
+/// the keys an owner accepted, minus restricted and tombstoned ones (none left = every quote
+/// refused, F8f), and the bounds a restriction lowered (compiled: slippage 100 bps, loss 150 bps,
+/// Q20). The verifier stays `intents.near` in code.
+pub fn platform_oneclick() -> OneClickConfig {
+    crate::platform::oneclick_slot().config()
 }
 
 pub fn save_oneclick(c: &OneClickConfig) {
@@ -646,6 +723,12 @@ fn mark_in(store: &[u8], addr: &str, keep_until: u64, now: u64, max: usize) -> R
     Ok(())
 }
 
+/// v1.7 (A-09): the device marker space has a free entry now (live markers < MAX_USED_QUOTES), as
+/// `mark_quote_used` would find it.
+pub fn quote_room(now: u64) -> bool {
+    used_quotes().iter().filter(|(_, t)| *t >= now).count() < MAX_USED_QUOTES
+}
+
 /// Device path: exactly-once per deposit address; also refused if the OWNER funded it (B1-I2).
 /// Prunes expired entries first; E_QUOTES_FULL at MAX_USED_QUOTES live entries. Safe to prune:
 /// after keep_until a replay fails E_QUOTE_DEADLINE (issued + MAX_QUOTE_AGE < now).
@@ -659,4 +742,9 @@ pub fn mark_quote_used(addr: &str, keep_until: u64, now: u64) -> Result<(), &'st
 /// Owner path: its own marker space, checked only against itself.
 pub fn mark_owner_quote(addr: &str, keep_until: u64, now: u64) -> Result<(), &'static str> {
     mark_in(K_OWNER_QUOTES, addr, keep_until, now, MAX_OWNER_QUOTES)
+}
+
+/// C70-50 (Q7): true while any 1Click deposit marker in `qs` or `qo` is unexpired at `now`.
+pub(crate) fn has_live_markers(now: u64) -> bool {
+    used_quotes().iter().chain(owner_quotes().iter()).any(|(_, t)| *t >= now)
 }

@@ -62,7 +62,8 @@ async fn v146_ra5_1_baseless_matured_raise_not_applied() -> anyhow::Result<()> {
     let p: Value = env.worker.view(&u.account, "get_pending_caps").await?.json()?;
     println!("RA5-1: caps={caps} pending={p}");
     assert_eq!(caps, caps_json((NEAR / 2, NEAR)), "the device's lower was undone");
-    assert!(!p.is_null(), "re-armed");
+    // v1.7 (WP4, T4): a raise with no base is dropped at the hop (1.4.6-1.6.0 re-armed it)
+    assert!(p.is_null(), "{p}");
     Ok(())
 }
 
