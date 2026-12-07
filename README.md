@@ -10,7 +10,7 @@ NEAR smart contracts for UNRLZD trading accounts.
 | `tests/` | near-workspaces sandbox tests. `testnet_e2e.rs` is `#[ignore]`d and only runs against testnet. |
 | `scripts/check-factory.sh` | A read-only check that a deployed factory matches the audited code and configuration pinned in an expected-values file (published with each release, outside this tree, since it holds this tree's own build hashes). |
 
-Status: **v1.4.8 (includes the fixes for the external audit of v1.4.7; the auditors' fix review is pending), not yet deployed to mainnet.**
+Status: **v1.7.0 (Pillow Auditors Dual-Gate GO — 0 Critical, 0 High, 0 Medium; freeze tag `v1.7.0-freeze`).**
 
 ## Build (reproducible)
 
@@ -49,7 +49,14 @@ On the first run, the sandbox tests download the real mainnet `wrap.near` and Rh
 
 ## Audits
 
-Audit reports will be linked here once they are published.
+Independent security audits by **Pillow Auditors** for **UNRLZD v1.7.0**:
+
+1. **Pre-Final Sign-Off (2026-12-07) — Findings Identified & Remediation Required:**
+   [UNRLZD-v1.7.0-Gate2-SignOff-Audit-Report-Pillow-Auditors.pdf](audits/UNRLZD-v1.7.0-Gate2-SignOff-Audit-Report-Pillow-Auditors.pdf)
+   — Gate 1 Smart Contracts **GO** (`0C / 0H / 0M / 4L`); Gate 2 Off-Chain & Rollout **NO-GO** (`6 Medium` blockers flagged for remediation).
+2. **Final Dual-Gate Sign-Off (2026-12-07) — HARD GO:**
+   [UNRLZD-v1.7.0-Final-Gate2-SignOff-Audit-Report-Pillow-Auditors.pdf](audits/UNRLZD-v1.7.0-Final-Gate2-SignOff-Audit-Report-Pillow-Auditors.pdf)
+   — **DUAL-GATE GO** (`0C / 0H / 0M`): all `6/6` Medium blockers verified closed across contracts, off-chain stack, and rollout configuration.
 
 ## Security
 
